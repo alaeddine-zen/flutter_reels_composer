@@ -26,6 +26,7 @@ class ComposerConfig {
       Duration(seconds: 60),
     ],
     this.musicCatalog = MusicCatalog.empty,
+    this.initialMusicId,
     this.effectCatalog = EffectCatalog.empty,
     this.templateCatalog = TemplateCatalog.empty,
     this.enabledFeatures = kDefaultV1Features,
@@ -48,6 +49,10 @@ class ComposerConfig {
   final Duration maxDuration;
   final List<Duration> recordPresets;
   final MusicCatalog musicCatalog;
+
+  /// Track of [musicCatalog] already selected when the composer opens
+  /// ("use this sound"). The creator can still change or remove it.
+  final String? initialMusicId;
   final EffectCatalog effectCatalog;
   final TemplateCatalog templateCatalog;
   final Set<ComposerFeature> enabledFeatures;
@@ -62,6 +67,12 @@ class ComposerConfig {
   final Locale? locale;
   final ComposerToolL10n? l10n;
   final DraftStore? draftStore;
+
+  MusicTrack? get initialMusic {
+    final id = initialMusicId;
+    final track = id == null ? null : musicCatalog.byId(id);
+    return track == null || track.sourcePath.isEmpty ? null : track;
+  }
 
   bool get isDuet =>
       parentVideoPath != null &&

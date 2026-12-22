@@ -181,6 +181,21 @@ class _ComposerNavigatorState extends State<ComposerNavigator> {
       );
     }
     next = _bindTemplateMusic(next, replaceExisting: false);
+    // The camera binds its own music; gallery clips get the requested one here.
+    final music = widget.config.initialMusic;
+    if (_step == _ComposerStep.gallery &&
+        music != null &&
+        !next.audioTracks.any((t) => t.kind == AudioTrackKind.music)) {
+      next = applyProjectMutation(
+        next,
+        SetMusicTrackMutation(
+          musicId: music.id,
+          sourcePath: music.sourcePath,
+          volume: 1.0,
+          originalVolume: 0.0,
+        ),
+      );
+    }
     setState(() {
       _project = next;
       _step = _ComposerStep.editor;

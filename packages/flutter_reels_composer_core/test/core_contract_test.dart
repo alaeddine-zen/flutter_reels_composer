@@ -517,6 +517,22 @@ void main() {
       expect(controller.project.activeFilterId, 'normal');
       await engine.dispose();
     });
+
+    test('initialMusic is the requested catalog track', () {
+      const track = MusicTrack(
+        id: 'sound:1',
+        title: 'Sound',
+        artist: 'Someone',
+        sourcePath: '/tmp/sound.m4a',
+      );
+      ComposerConfig config(String? id) => ComposerConfig(
+        musicCatalog: const MusicCatalog(tracks: [track]),
+        initialMusicId: id,
+      );
+      expect(config('sound:1').initialMusic, track);
+      expect(config('other').initialMusic, isNull);
+      expect(config(null).initialMusic, isNull);
+    });
   });
 }
 

@@ -128,6 +128,13 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
         ? (config.duetLayout.isActive ? config.duetLayout : DuetLayout.split)
         : DuetLayout.none;
     _bootstrap();
+    final music = config.initialMusic;
+    if (music != null) {
+      _musicId = music.id;
+      _musicPath = music.sourcePath;
+      _musicTitle = music.title;
+      unawaited(_startMusic(music.sourcePath));
+    }
     _readyPoll = Timer.periodic(const Duration(milliseconds: 250), (_) {
       if (!mounted || _session.isReady) {
         if (mounted && _session.isReady) setState(() {});
@@ -507,8 +514,13 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
         properties: {'musicId': id, 'fromCamera': true},
       ),
     );
+    await _startMusic(path);
+  }
+
+  Future<void> _startMusic(String path) async {
     try {
       await _musicPlayer.setFilePath(path);
+      if (!mounted) return;
       await _musicPlayer.setLoopMode(LoopMode.one);
       await _musicPlayer.setVolume(1);
       await _musicPlayer.play();

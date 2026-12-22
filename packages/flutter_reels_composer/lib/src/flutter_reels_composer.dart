@@ -98,6 +98,7 @@ class FlutterReelsComposer {
         maxDuration: resolved.maxDuration,
         recordPresets: resolved.recordPresets,
         musicCatalog: resolved.musicCatalog,
+        initialMusicId: resolved.initialMusicId,
         effectCatalog: resolved.effectCatalog,
         templateCatalog: templateCatalog,
         enabledFeatures: resolved.enabledFeatures,

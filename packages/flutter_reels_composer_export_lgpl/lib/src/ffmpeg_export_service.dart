@@ -703,3 +703,40 @@ Future<File> prepareDuetParent(File source, int contentDurationMs) async {
   }
   return target;
 }
+
+/// Audio track of [source] alone, as AAC, without the app's closing card.
+/// Throws when the video has no sound.
+Future<File> extractVideoSound(
+  File source,
+  File target, {
+  int? contentDurationMs,
+}) async {
+  final partial = File('${target.path}.part.m4a');
+  try {
+    final session = await FFmpegKit.executeWithArguments([
+      '-y',
+      '-i',
+      source.path,
+      if (contentDurationMs != null && contentDurationMs > 0) ...[
+        '-t',
+        (contentDurationMs / 1000).toStringAsFixed(3),
+      ],
+      '-vn',
+      '-map',
+      '0:a:0',
+      '-c:a',
+      'aac',
+      '-b:a',
+      '160k',
+      partial.path,
+    ]);
+    if (!ReturnCode.isSuccess(await session.getReturnCode()) ||
+        !await partial.exists() ||
+        await partial.length() == 0) {
+      throw StateError('Cannot extract sound');
+    }
+    return await partial.rename(target.path);
+  } finally {
+    if (await partial.exists()) await partial.delete();
+  }
+}

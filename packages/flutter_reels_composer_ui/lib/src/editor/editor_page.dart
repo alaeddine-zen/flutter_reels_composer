@@ -238,6 +238,10 @@ class _EditorPageState extends State<EditorPage> {
           'projectId': widget.engine.project.id,
           'duetLayout': widget.engine.project.duetLayout.name,
           'templateId': widget.engine.project.templateId,
+          'musicId': widget.engine.project.audioTracks
+              .where((t) => t.kind == AudioTrackKind.music)
+              .firstOrNull
+              ?.musicId,
           if (out.coverFile == null) 'coverPending': true,
         },
       );
