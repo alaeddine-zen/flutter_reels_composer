@@ -7,10 +7,41 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 /// Sparse, cached frame extraction backed by the LGPL FFmpeg build.
-class FfmpegLgplFrameExtractor implements FrameExtractorPort {
+class FfmpegLgplFrameExtractor
+    implements FrameExtractorPort, WaveformExtractor {
   FfmpegLgplFrameExtractor();
 
   final Map<String, Future<List<File>>> _inFlight = {};
+  Future<void> _queue = Future.value();
+
+  @override
+  Future<List<double>> waveform(String path) async {
+    if (!await File(path).exists()) return const [];
+    final dir = await (await getTemporaryDirectory()).createTemp('wave_');
+    try {
+      final pcm = File(p.join(dir.path, 'mono.raw'));
+      final session = await FFmpegKit.executeWithArguments([
+        '-v',
+        'error',
+        '-i',
+        path,
+        '-vn',
+        '-t',
+        '600',
+        '-ac',
+        '1',
+        '-ar',
+        '2000',
+        '-f',
+        'u8',
+        pcm.path,
+      ]);
+      if (!ReturnCode.isSuccess(await session.getReturnCode())) return const [];
+      return waveformPeaks(await pcm.readAsBytes());
+    } finally {
+      await dir.delete(recursive: true);
+    }
+  }
 
   @override
   Future<List<File>> extract({
@@ -24,13 +55,17 @@ class FfmpegLgplFrameExtractor implements FrameExtractorPort {
         '$sourcePath|${start.inMilliseconds}|${end?.inMilliseconds}|$count|$height';
     return _inFlight.putIfAbsent(key, () async {
       try {
-        return await _extractUnlocked(
-          sourcePath: sourcePath,
-          start: start,
-          end: end,
-          count: count,
-          height: height,
+        final task = _queue.then(
+          (_) => _extractUnlocked(
+            sourcePath: sourcePath,
+            start: start,
+            end: end,
+            count: count,
+            height: height,
+          ),
         );
+        _queue = task.then<void>((_) {}, onError: (Object _) {});
+        return await task;
       } finally {
         _inFlight.remove(key);
       }
@@ -75,7 +110,7 @@ class FfmpegLgplFrameExtractor implements FrameExtractorPort {
         temp.path,
         'flutter_reels_composer_frames',
         '${sourcePath.hashCode.abs()}_${start.inMilliseconds}_'
-            '${span.inMilliseconds}_$safeCount',
+            '${span.inMilliseconds}_${safeCount}_${height}_${source.lastModifiedSync().millisecondsSinceEpoch}',
       ),
     );
 
@@ -84,7 +119,9 @@ class FfmpegLgplFrameExtractor implements FrameExtractorPort {
           dir
               .listSync()
               .whereType<File>()
-              .where((file) => file.path.endsWith('.jpg'))
+              .where(
+                (file) => file.path.endsWith('.jpg') && file.lengthSync() > 0,
+              )
               .toList()
             ..sort((a, b) => a.path.compareTo(b.path));
       if (existing.length >= safeCount) {

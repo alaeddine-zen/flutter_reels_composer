@@ -105,6 +105,7 @@ class FlutterReelsComposerGpl {
         templateCatalog: templateCatalog,
         enabledFeatures: resolved.enabledFeatures,
         extraTools: resolved.extraTools,
+        filterHistory: resolved.filterHistory ?? FilterHistory(),
         parentPostUuid: resolved.parentPostUuid,
         parentVideoPath: resolved.parentVideoPath,
         duetLayout: resolved.duetLayout,

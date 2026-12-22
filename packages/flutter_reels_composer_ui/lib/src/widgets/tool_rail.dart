@@ -47,7 +47,7 @@ class ToolRail extends StatelessWidget {
     }
 
     return SizedBox(
-      height: 72,
+      height: 84,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -96,10 +96,11 @@ class _ToolChip extends StatelessWidget {
       behavior: HitTestBehavior.opaque,
       child: Column(
         mainAxisSize: MainAxisSize.min,
+        mainAxisAlignment: MainAxisAlignment.center,
         children: [
           Container(
-            width: vertical ? 44 : null,
-            height: vertical ? 44 : null,
+            width: 48,
+            height: 48,
             alignment: Alignment.center,
             decoration: vertical
                 ? BoxDecoration(

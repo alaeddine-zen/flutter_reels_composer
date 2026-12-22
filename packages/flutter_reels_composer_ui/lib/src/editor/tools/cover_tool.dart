@@ -9,6 +9,7 @@ class CoverToolPanel extends StatelessWidget {
     super.key,
     required this.theme,
     required this.engine,
+    required this.history,
     required this.project,
     required this.preview,
     this.frameExtractor = const NoopFrameExtractor(),
@@ -16,6 +17,7 @@ class CoverToolPanel extends StatelessWidget {
 
   final ComposerTheme theme;
   final ComposerEngine engine;
+  final ComposerController history;
   final ProjectDocument project;
   final PreviewPort preview;
   final FrameExtractorPort frameExtractor;
@@ -96,21 +98,26 @@ class CoverToolPanel extends StatelessWidget {
             max: totalMs,
             activeColor: theme.accent,
             inactiveColor: Colors.white24,
-            onChangeStart: (_) => preview.pause(),
+            onChangeStart: (_) {
+              history.closeGesture();
+              preview.pause();
+            },
             onChanged: (v) {
               final offset = Duration(milliseconds: v.round());
-              engine.applyMutation(
+              history.apply(
                 SetCoverMutation(CoverChoice(timeOffset: offset)),
+                coalesce: true,
               );
               preview.seek(offset);
             },
+            onChangeEnd: (_) => history.closeGesture(),
           ),
           Align(
             alignment: Alignment.center,
             child: TextButton.icon(
               onPressed: () {
                 final offset = preview.position;
-                engine.applyMutation(
+                history.apply(
                   SetCoverMutation(CoverChoice(timeOffset: offset)),
                 );
               },

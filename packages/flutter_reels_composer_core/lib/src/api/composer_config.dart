@@ -30,6 +30,7 @@ class ComposerConfig {
     this.templateCatalog = TemplateCatalog.empty,
     this.enabledFeatures = kDefaultV1Features,
     this.extraTools = const [],
+    this.filterHistory,
     this.parentPostUuid,
     this.parentVideoPath,
     this.duetLayout = DuetLayout.none,
@@ -51,6 +52,7 @@ class ComposerConfig {
   final TemplateCatalog templateCatalog;
   final Set<ComposerFeature> enabledFeatures;
   final List<EditorTool> extraTools;
+  final FilterHistory? filterHistory;
   final String? parentPostUuid;
   final String? parentVideoPath;
   final DuetLayout duetLayout;
@@ -68,4 +70,30 @@ class ComposerConfig {
 
   bool get duetParentMissing =>
       parentPostUuid != null && parentPostUuid!.isNotEmpty && !isDuet;
+}
+
+/// Local preferences, deliberately independent from the draft undo stack.
+class FilterHistory {
+  FilterHistory({
+    Iterable<String> favorites = const [],
+    Iterable<String> recent = const [],
+    this.onChange,
+  }) : favorites = {...favorites},
+       recent = recent.toSet().take(8).toList();
+  final Set<String> favorites;
+  final List<String> recent;
+  final ValueChanged<FilterHistory>? onChange;
+
+  void select(String id) {
+    if (id == 'normal' || recent.firstOrNull == id) return;
+    recent.remove(id);
+    recent.insert(0, id);
+    if (recent.length > 8) recent.removeLast();
+    onChange?.call(this);
+  }
+
+  void toggle(String id) {
+    if (!favorites.remove(id)) favorites.add(id);
+    onChange?.call(this);
+  }
 }

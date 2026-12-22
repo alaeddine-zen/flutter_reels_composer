@@ -11,16 +11,20 @@ class AudioToolPanel extends StatefulWidget {
     super.key,
     required this.theme,
     required this.engine,
+    required this.history,
     required this.catalog,
     required this.selectedMusicId,
     this.preview,
+    this.waveformSource,
   });
 
   final ComposerTheme theme;
   final ComposerEngine engine;
+  final ComposerController history;
   final MusicCatalog catalog;
   final String? selectedMusicId;
   final PreviewPort? preview;
+  final FrameExtractorPort? waveformSource;
 
   @override
   State<AudioToolPanel> createState() => _AudioToolPanelState();
@@ -120,7 +124,7 @@ class _AudioToolPanelState extends State<AudioToolPanel> {
         _startOffsetMs = 0;
       }
     });
-    await widget.engine.applyMutation(
+    await widget.history.apply(
       SetMusicTrackMutation(
         musicId: musicId,
         sourcePath: sourcePath,
@@ -131,19 +135,23 @@ class _AudioToolPanelState extends State<AudioToolPanel> {
     );
   }
 
-  Future<void> _applyMusic({Duration? startOffset}) async {
+  Future<void> _applyMusic({
+    Duration? startOffset,
+    bool coalesce = false,
+  }) async {
     if (!_hasSelection && startOffset == null) {
-      await widget.engine.applyMutation(
+      await widget.history.apply(
         SetMusicTrackMutation(
           musicId: widget.selectedMusicId ?? _musicTrack?.musicId,
           sourcePath: _effectiveMusicPath,
           volume: _musicVolume,
           originalVolume: _originalVolume,
         ),
+        coalesce: coalesce,
       );
       return;
     }
-    await widget.engine.applyMutation(
+    await widget.history.apply(
       SetMusicTrackMutation(
         musicId: widget.selectedMusicId ?? _musicTrack?.musicId,
         sourcePath: _effectiveMusicPath,
@@ -152,6 +160,7 @@ class _AudioToolPanelState extends State<AudioToolPanel> {
         startOffset:
             startOffset ?? Duration(milliseconds: _startOffsetMs.round()),
       ),
+      coalesce: coalesce,
     );
     // Scrub preview to hear the new music entry point on the current frame.
     final preview = widget.preview;
@@ -160,7 +169,7 @@ class _AudioToolPanelState extends State<AudioToolPanel> {
     }
   }
 
-  Future<void> _applyVolumes() => _applyMusic();
+  Future<void> _applyVolumes() => _applyMusic(coalesce: true);
 
   Future<void> _pickFromDevice() async {
     if (_picking) return;
@@ -231,7 +240,7 @@ class _AudioToolPanelState extends State<AudioToolPanel> {
                       TextButton(
                         onPressed: () => _select(),
                         child: Text(
-                          'Retirer',
+                          context.composerL10n.text('remove'),
                           style: TextStyle(color: widget.theme.accent),
                         ),
                       ),
@@ -255,10 +264,12 @@ class _AudioToolPanelState extends State<AudioToolPanel> {
                           ),
                           Slider(
                             value: _originalVolume,
+                            onChangeStart: (_) => widget.history.closeGesture(),
                             onChanged: (v) {
                               setState(() => _originalVolume = v);
                               _applyVolumes();
                             },
+                            onChangeEnd: (_) => widget.history.closeGesture(),
                             activeColor: widget.theme.accent,
                           ),
                         ],
@@ -269,7 +280,7 @@ class _AudioToolPanelState extends State<AudioToolPanel> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            'Musique',
+                            context.composerL10n.text('musicVolume'),
                             style: TextStyle(
                               color: widget.theme.muted,
                               fontSize: 11,
@@ -277,11 +288,13 @@ class _AudioToolPanelState extends State<AudioToolPanel> {
                           ),
                           Slider(
                             value: _musicVolume,
+                            onChangeStart: (_) => widget.history.closeGesture(),
                             onChanged: (v) {
                               setState(() => _musicVolume = v);
                               if (!_hasSelection) return;
                               _applyVolumes();
                             },
+                            onChangeEnd: (_) => widget.history.closeGesture(),
                             activeColor: widget.theme.accent,
                           ),
                         ],
@@ -294,6 +307,7 @@ class _AudioToolPanelState extends State<AudioToolPanel> {
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
                   child: MusicWaveform(
+                    source: widget.waveformSource,
                     seed:
                         _effectiveMusicPath ??
                         widget.selectedMusicId ??
@@ -329,12 +343,15 @@ class _AudioToolPanelState extends State<AudioToolPanel> {
                           max: _maxStartMs,
                           activeColor: widget.theme.accent,
                           inactiveColor: Colors.white24,
+                          onChangeStart: (_) => widget.history.closeGesture(),
                           onChanged: (v) {
                             setState(() => _startOffsetMs = v);
                             _applyMusic(
                               startOffset: Duration(milliseconds: v.round()),
+                              coalesce: true,
                             );
                           },
+                          onChangeEnd: (_) => widget.history.closeGesture(),
                         ),
                       ),
                       SizedBox(

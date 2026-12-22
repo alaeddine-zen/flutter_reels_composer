@@ -79,8 +79,7 @@ class FfmpegLgplExportPort
     final command =
         '-y -loop 1 -t 3 -i "${_escape(image.path)}" '
         '-f lavfi -t 3 -i anullsrc=channel_layout=stereo:sample_rate=44100 '
-        '-vf "scale=1080:1920:force_original_aspect_ratio=decrease,'
-        'pad=1080:1920:(ow-iw)/2:(oh-ih)/2" '
+        '-vf "${FfmpegFilters.coverScale(1080, 1920)}" '
         '-map 0:v:0 -map 1:a:0 ${_videoEncodeArgs()} -r 30 '
         '-c:a aac -b:a 128k -shortest -movflags +faststart '
         '"${_escape(output.path)}"';
@@ -196,9 +195,8 @@ class FfmpegLgplExportPort
       600.0,
     );
 
-    final needsFilter =
-        (project.activeFilterId ?? 'normal') != 'normal' &&
-        project.activeFilterIntensity > 0.05;
+    final filterChain = _filterChain(project);
+    final needsFilter = filterChain != null;
     final textLayers = project.layers
         .where((l) => l.type == VisualLayerType.text)
         .toList();
@@ -214,11 +212,25 @@ class FfmpegLgplExportPort
       }
     }
 
+    final voice = project.audioTracks
+        .where((t) => t.kind == AudioTrackKind.voiceover)
+        .firstOrNull;
+    final voicePath = voice?.sourcePath;
+    if (voicePath != null && !File(voicePath).existsSync()) {
+      throw StateError('Missing voice recording');
+    }
     final hasMusic =
         music?.sourcePath != null && File(music!.sourcePath!).existsSync();
     final duet = needsDuet(project);
     final bakePath = duet ? p.join(workDir.path, 'user_baked.mp4') : outputPath;
-    final needsReencode = needsFilter || textLayers.isNotEmpty || hasMusic;
+    final originalVolEarly = (original?.volume ?? 1.0).clamp(0.0, 2.0);
+    final needsVolume = (originalVolEarly - 1.0).abs() > 0.01;
+    final needsReencode =
+        needsFilter ||
+        textLayers.isNotEmpty ||
+        hasMusic ||
+        voicePath != null ||
+        needsVolume;
 
     if (!needsReencode) {
       if (sourcePath != bakePath) {
@@ -228,14 +240,7 @@ class FfmpegLgplExportPort
         const ExportProgress(phase: ExportPhase.encoding, progress: 0.7),
       );
     } else {
-      final vf = <String>[];
-      if (needsFilter && project.activeFilterIntensity > 0.05) {
-        final eq = _eqForFilter(
-          project.activeFilterId!,
-          project.activeFilterIntensity,
-        );
-        if (eq != null) vf.add(eq);
-      }
+      final vf = <String>[?filterChain];
 
       File? overlayPng;
       if (untimedLayers.isNotEmpty) {
@@ -280,9 +285,11 @@ class FfmpegLgplExportPort
         inputFlags.write(' -i "${_escape(f.path)}"');
       }
       if (hasMusic) {
-        inputFlags.write(' -stream_loop -1 -i "${_escape(music.sourcePath!)}"');
+        if (music.musicId != 'voiceover') inputFlags.write(' -stream_loop -1');
+        inputFlags.write(' -i "${_escape(music.sourcePath!)}"');
       }
 
+      if (voicePath != null) inputFlags.write(' -i "${_escape(voicePath)}"');
       final w = project.settings.width;
       final h = project.settings.height;
       final fc = StringBuffer();
@@ -316,12 +323,19 @@ class FfmpegLgplExportPort
       }
 
       late final String cmd;
-      if (hasMusic) {
+      if (hasMusic || voicePath != null) {
         final musicIdx = overlayInputs.length + 1;
+        fc.write(';[0:a]volume=$originalVol[a0];');
+        if (hasMusic) fc.write('[$musicIdx:a]volume=$musicVol,$musicTrim[a1];');
+        if (voicePath != null) {
+          final voiceIdx = musicIdx + (hasMusic ? 1 : 0);
+          final level = (voice?.volume ?? 1).clamp(0.0, 1.0);
+          fc.write('[$voiceIdx:a]asetpts=PTS-STARTPTS,volume=$level[vo];');
+        }
+        final count = 1 + (hasMusic ? 1 : 0) + (voicePath != null ? 1 : 0);
         fc.write(
-          ';[0:a]volume=$originalVol[a0];'
-          '[$musicIdx:a]volume=$musicVol,$musicTrim[a1];'
-          '[a0][a1]amix=inputs=2:duration=first:dropout_transition=0[a]',
+          '[a0]${hasMusic ? '[a1]' : ''}${voicePath != null ? '[vo]' : ''}'
+          'amix=inputs=$count:duration=first:normalize=0,alimiter=limit=0.97:level=0:latency=1[a]',
         );
         cmd =
             '$inputFlags -filter_complex "${fc.toString()}" '
@@ -337,9 +351,12 @@ class FfmpegLgplExportPort
             '-c:a aac -b:a 128k -af "volume=$originalVol" '
             '-movflags +faststart "$bakePath"';
       } else {
+        final vfArg = videoFilters.isEmpty
+            ? ''
+            : '-vf "${videoFilters.join(',')}" ';
         cmd =
             '-y -i "${_escape(sourcePath)}" '
-            '-vf "${videoFilters.join(',')}" '
+            '$vfArg'
             '-af "volume=$originalVol" '
             '${_videoEncodeArgs()} '
             '-c:a aac -b:a 128k -movflags +faststart '
@@ -388,7 +405,9 @@ class FfmpegLgplExportPort
         outputPath: trimmed.path,
         startSec: startSec,
         durationSec: durationSec,
-        speed: clip.speed,
+        clip: clip,
+        width: project.settings.width,
+        height: project.settings.height,
         cancelToken: cancelToken,
       );
       return trimmed.path;
@@ -403,17 +422,14 @@ class FfmpegLgplExportPort
         600.0,
       );
       final out = File(p.join(workDir.path, 'seg_$i.mp4'));
-      final w = project.settings.width;
-      final h = project.settings.height;
       await _encodeSegment(
         inputPath: clip.sourcePath,
         outputPath: out.path,
         startSec: startSec,
         durationSec: durationSec,
-        speed: clip.speed,
-        videoFilter:
-            'scale=$w:$h:force_original_aspect_ratio=decrease,'
-            'pad=$w:$h:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p',
+        clip: clip,
+        width: project.settings.width,
+        height: project.settings.height,
         cancelToken: cancelToken,
       );
       segmentPaths.add(out.path);
@@ -518,34 +534,14 @@ class FfmpegLgplExportPort
     await output.writeAsBytes(bytes.buffer.asUint8List());
   }
 
-  String? _eqForFilter(String filterId, [double intensity = 1.0]) {
-    final t = intensity.clamp(0.0, 1.0);
-    switch (filterId) {
-      case 'warm':
-        return 'eq=brightness=${0.03 * t}:saturation=${1 + 0.15 * t},hue=h=${10 * t}';
-      case 'cool':
-        return 'eq=brightness=${0.02 * t}:saturation=${1 + 0.1 * t},hue=h=${-12 * t}';
-      case 'cinema':
-        return 'eq=contrast=${1 + 0.1 * t}:saturation=${1 - 0.1 * t}:brightness=${-0.02 * t}';
-      case 'vivid':
-        return 'eq=contrast=${1 + 0.2 * t}:saturation=${1 + 0.35 * t}';
-      case 'mono':
-        return 'hue=s=${1 - t}';
-      case 'soft':
-        return 'eq=brightness=${0.05 * t}:contrast=${1 - 0.05 * t}:saturation=${1 + 0.05 * t}';
-      case 'night':
-        return 'eq=brightness=${-0.08 * t}:contrast=${1 + 0.15 * t}:saturation=${1 - 0.15 * t},hue=h=${-20 * t}';
-      case 'sunset':
-        return 'eq=brightness=${0.04 * t}:saturation=${1 + 0.2 * t},hue=h=${18 * t}';
-      case 'fade':
-        return 'eq=contrast=${1 - 0.1 * t}:brightness=${0.06 * t}:saturation=${1 - 0.15 * t}';
-      default:
-        final desc = _registry?[filterId];
-        if (desc is LutColorEffectDescriptor) {
-          return 'eq=saturation=${1 + 0.05 * t}';
-        }
-        return null;
-    }
+  String? _filterChain(ProjectDocument project) {
+    final desc = _registry?[project.activeFilterId ?? 'normal'];
+    final matrix = project.colorMatrix(
+      desc is LutColorEffectDescriptor ? desc.matrix : kIdentityColorMatrix,
+    );
+    final chain = FfmpegFilters.colorMatrix(matrix);
+    if (chain.isEmpty) return null;
+    return chain;
   }
 
   /// Encode a trimmed segment with AAC. Falls back to anullsrc if source has no audio.
@@ -554,29 +550,29 @@ class FfmpegLgplExportPort
     required String outputPath,
     required double startSec,
     required double durationSec,
-    String? videoFilter,
-    double speed = 1.0,
+    required int width,
+    required int height,
+    required TimelineClip clip,
     required CancelToken cancelToken,
   }) async {
-    final speedVf = FfmpegFilters.setpts(speed);
-    var vfBody = videoFilter ?? '';
-    if (speedVf.isNotEmpty) {
-      vfBody = vfBody.isEmpty ? speedVf : '$vfBody,$speedVf';
-    }
-    final vf = vfBody.isEmpty ? '' : '-vf "$vfBody" ';
+    final speed = clip.speed;
+    final vfBody = FfmpegFilters.segment(clip, width, height);
+    final vf = '-vf "$vfBody" ';
     final atempo = FfmpegFilters.atempoChain(speed);
     final af = atempo.isEmpty ? '' : '-af "$atempo" ';
     final withAudio =
         '-y -ss $startSec -t $durationSec -i "${_escape(inputPath)}" '
-        '$vf$af'
+        '-map 0:v:0 -map 0:a:0 $vf$af'
         '${_videoEncodeArgs()} '
         '-c:a aac -ar 44100 -ac 2 -b:a 128k '
         '-movflags +faststart "$outputPath"';
     try {
       await _runFfmpeg(withAudio, cancelToken);
       return;
-    } catch (_) {
-      // Video-only sources (legacy photo clips, muted imports).
+    } catch (error) {
+      if (!FfmpegFilters.logsIndicateMissingAudio(error.toString())) {
+        rethrow;
+      }
     }
     final outDur = (durationSec / speed.clamp(0.3, 3.0)).clamp(0.05, 600.0);
     final silent =
@@ -600,30 +596,17 @@ class FfmpegLgplExportPort
     required double durationSec,
     required CancelToken cancelToken,
   }) async {
-    final halfH = height ~/ 2;
-    late final String vchain;
-    if (layout == DuetLayout.pip) {
-      vchain =
-          '[1:v]scale=$width:$height:force_original_aspect_ratio=decrease,'
-          'pad=$width:$height:(ow-iw)/2:(oh-ih)/2,setsar=1[base];'
-          '[0:v]scale=360:640:force_original_aspect_ratio=decrease,'
-          'pad=360:640:(ow-iw)/2:(oh-ih)/2,setsar=1[pip];'
-          '[base][pip]overlay=W-w-24:72[v]';
-    } else {
-      vchain =
-          '[0:v]scale=$width:$halfH:force_original_aspect_ratio=decrease,'
-          'pad=$width:$halfH:(ow-iw)/2:(oh-ih)/2,setsar=1[top];'
-          '[1:v]scale=$width:$halfH:force_original_aspect_ratio=decrease,'
-          'pad=$width:$halfH:(ow-iw)/2:(oh-ih)/2,setsar=1[bot];'
-          '[top][bot]vstack=inputs=2[v]';
-    }
+    final vchain = FfmpegFilters.duetVideoChain(
+      layout: layout,
+      width: width,
+      height: height,
+    );
     final durSec = durationSec.clamp(0.05, 600.0);
     final cmd =
-        '-y -i "${_escape(parentPath)}" -i "${_escape(userPath)}" '
+        '-y -stream_loop -1 -i "${_escape(parentPath)}" -i "${_escape(userPath)}" '
         '-filter_complex '
         '"$vchain;'
-        '[0:a]volume=0.4[a0];[1:a]volume=1.0[a1];'
-        '[a0][a1]amix=inputs=2:duration=shortest:dropout_transition=0[a]" '
+        '${FfmpegFilters.duetAudioChain()}" '
         '-map "[v]" -map "[a]" -t $durSec '
         '${_videoEncodeArgs()} '
         '-c:a aac -b:a 128k -shortest -movflags +faststart '
@@ -632,7 +615,7 @@ class FfmpegLgplExportPort
       await _runFfmpeg(cmd, cancelToken);
     } catch (_) {
       final silent =
-          '-y -i "${_escape(parentPath)}" -i "${_escape(userPath)}" '
+          '-y -stream_loop -1 -i "${_escape(parentPath)}" -i "${_escape(userPath)}" '
           '-filter_complex "$vchain" '
           '-map "[v]" -map 1:a? -t $durSec '
           '${_videoEncodeArgs()} '
@@ -657,7 +640,10 @@ class FfmpegLgplExportPort
       }
       await Future<void>.delayed(const Duration(milliseconds: 120));
     }
-    await FFmpegKit.cancel();
+    final sessionId = session.getSessionId();
+    if (sessionId != null) {
+      await FFmpegKit.cancel(sessionId);
+    }
     throw StateError('Export cancelled');
   }
 
@@ -687,4 +673,33 @@ class FfmpegLgplExportPort
   }
 
   String _escape(String path) => path.replaceAll('"', r'\"');
+}
+
+/// Drop the server-generated outro when importing a published duet parent.
+Future<File> prepareDuetParent(File source, int contentDurationMs) async {
+  if (contentDurationMs <= 0 || contentDurationMs > 601000) {
+    throw ArgumentError.value(contentDurationMs, 'contentDurationMs');
+  }
+  final target = File('${source.path}.content.mp4');
+  final session = await FFmpegKit.executeWithArguments([
+    '-y',
+    '-i',
+    source.path,
+    '-t',
+    (contentDurationMs / 1000).toStringAsFixed(3),
+    '-map',
+    '0:v:0',
+    '-map',
+    '0:a:0?',
+    '-c',
+    'copy',
+    target.path,
+  ]);
+  if (!ReturnCode.isSuccess(await session.getReturnCode()) ||
+      !await target.exists() ||
+      await target.length() == 0) {
+    if (await target.exists()) await target.delete();
+    throw StateError('Cannot prepare duet parent');
+  }
+  return target;
 }

@@ -9,6 +9,9 @@ abstract class PreviewPort extends ChangeNotifier {
   Duration get duration;
   bool get isInitialized;
 
+  /// Set when the current clip cannot be opened. Null while loading or ready.
+  String? get loadError => null;
+
   Future<void> play();
   Future<void> pause();
   Future<void> seek(Duration position);

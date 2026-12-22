@@ -55,8 +55,12 @@ class _FilmstripState extends State<Filmstrip> {
     }
   }
 
+  int _request = 0;
+
   Future<void> _load() async {
-    setState(() => _loading = true);
+    final request = ++_request;
+    _frames = const [];
+    _loading = true;
     final frames = await widget.frameExtractor.extract(
       sourcePath: widget.sourcePath,
       start: widget.start,
@@ -64,7 +68,7 @@ class _FilmstripState extends State<Filmstrip> {
       count: widget.count,
       height: widget.height.round(),
     );
-    if (!mounted) return;
+    if (!mounted || request != _request) return;
     setState(() {
       _frames = frames;
       _loading = false;
@@ -222,13 +226,17 @@ class _VideoFrameThumbState extends State<VideoFrameThumb> {
     }
   }
 
+  int _request = 0;
+
   Future<void> _load() async {
+    final request = ++_request;
+    _file = null;
     final f = await widget.frameExtractor.extractOne(
       sourcePath: widget.sourcePath,
       at: widget.at,
       height: (widget.size * 2).round(),
     );
-    if (!mounted) return;
+    if (!mounted || request != _request) return;
     setState(() => _file = f);
   }
 

@@ -11,6 +11,7 @@ class TextToolPanel extends StatefulWidget {
     super.key,
     required this.theme,
     required this.engine,
+    required this.history,
     required this.project,
     this.selectedLayerId,
     this.onSelectedLayerId,
@@ -19,6 +20,7 @@ class TextToolPanel extends StatefulWidget {
 
   final ComposerTheme theme;
   final ComposerEngine engine;
+  final ComposerController history;
   final ProjectDocument project;
   final String? selectedLayerId;
   final ValueChanged<String?>? onSelectedLayerId;
@@ -113,7 +115,7 @@ class _TextToolPanelState extends State<TextToolPanel> {
     setState(() => _color = color);
     final layer = _selected;
     if (layer == null) return;
-    await widget.engine.applyMutation(
+    await widget.history.apply(
       UpdateLayerMutation(layer.copyWith(colorValue: color)),
     );
   }
@@ -122,8 +124,9 @@ class _TextToolPanelState extends State<TextToolPanel> {
     setState(() => _fontSize = size);
     final layer = _selected;
     if (layer == null) return;
-    await widget.engine.applyMutation(
+    await widget.history.apply(
       UpdateLayerMutation(layer.copyWith(fontSize: size)),
+      coalesce: true,
     );
   }
 
@@ -132,7 +135,7 @@ class _TextToolPanelState extends State<TextToolPanel> {
     setState(() => _backdrop = backdrop);
     final layer = _selected;
     if (layer == null) return;
-    await widget.engine.applyMutation(
+    await widget.history.apply(
       UpdateLayerMutation(layer.copyWith(textBackdrop: backdrop)),
     );
   }
@@ -143,7 +146,7 @@ class _TextToolPanelState extends State<TextToolPanel> {
 
     final existing = _selected;
     if (existing != null) {
-      await widget.engine.applyMutation(
+      await widget.history.apply(
         UpdateLayerMutation(
           existing.copyWith(
             text: text,
@@ -152,9 +155,13 @@ class _TextToolPanelState extends State<TextToolPanel> {
             textBackdrop: _backdrop,
           ),
         ),
+        coalesce: true,
       );
+      widget.history.closeGesture();
       return;
     }
+
+    widget.history.closeGesture();
 
     final userTexts = widget.project.layers
         .where((l) => l.type == VisualLayerType.text && l.role == null)
@@ -167,7 +174,7 @@ class _TextToolPanelState extends State<TextToolPanel> {
       return;
     }
     final id = const Uuid().v4();
-    await widget.engine.applyMutation(
+    await widget.history.apply(
       AddTextLayerMutation(
         layerId: id,
         text: text,
@@ -183,7 +190,7 @@ class _TextToolPanelState extends State<TextToolPanel> {
     final layer = _selected;
     if (layer == null) return;
     HapticFeedback.mediumImpact();
-    await widget.engine.applyMutation(RemoveLayerMutation(layer.id));
+    await widget.history.apply(RemoveLayerMutation(layer.id));
     widget.onClearSelection?.call();
     _controller.clear();
     setState(() {
@@ -205,6 +212,52 @@ class _TextToolPanelState extends State<TextToolPanel> {
     });
   }
 
+  Widget _timing(VisualLayer layer) {
+    final total = widget.project.duration.inMilliseconds.toDouble();
+    if (total < 100) return const SizedBox.shrink();
+    final start = (layer.startAt?.inMilliseconds ?? 0).toDouble().clamp(
+      0.0,
+      total - 100,
+    );
+    final end = (layer.endAt?.inMilliseconds.toDouble() ?? total).clamp(
+      start + 100,
+      total,
+    );
+    String seconds(double ms) => '${(ms / 1000).toStringAsFixed(1)} s';
+    return Row(
+      children: [
+        const Icon(Icons.schedule, color: Colors.white70, size: 18),
+        Text(seconds(start), style: const TextStyle(color: Colors.white)),
+        Expanded(
+          child: RangeSlider(
+            activeColor: widget.theme.accent,
+            max: total,
+            values: RangeValues(start, end),
+            onChangeStart: (_) => widget.history.closeGesture(),
+            onChangeEnd: (_) => widget.history.closeGesture(),
+            onChanged: (range) {
+              if (range.end - range.start < 100) return;
+              widget.history.apply(
+                UpdateLayerMutation(
+                  layer.copyWith(
+                    startAt: range.start == 0
+                        ? null
+                        : Duration(milliseconds: range.start.round()),
+                    endAt: range.end == total
+                        ? null
+                        : Duration(milliseconds: range.end.round()),
+                  ),
+                ),
+                coalesce: true,
+              );
+            },
+          ),
+        ),
+        Text(seconds(end), style: const TextStyle(color: Colors.white)),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Padding(
@@ -212,6 +265,44 @@ class _TextToolPanelState extends State<TextToolPanel> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (_selected case final layer?) _timing(layer),
+          if (!_editing)
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (final symbol in [
+                    '❤️',
+                    '🔥',
+                    '👏',
+                    '😂',
+                    '✨',
+                    '🎉',
+                    '💯',
+                    '🌟',
+                    '😍',
+                    '🎤',
+                    '🎧',
+                    '⚽',
+                  ])
+                    IconButton(
+                      icon: Text(symbol, style: const TextStyle(fontSize: 24)),
+                      onPressed: () async {
+                        final id = const Uuid().v4();
+                        await widget.history.apply(
+                          AddTextLayerMutation(
+                            layerId: id,
+                            text: symbol,
+                            fontSize: 54,
+                            textBackdrop: TextBackdrop.none,
+                          ),
+                        );
+                        if (mounted) widget.onSelectedLayerId?.call(id);
+                      },
+                    ),
+                ],
+              ),
+            ),
           Row(
             children: [
               Text(
@@ -269,7 +360,7 @@ class _TextToolPanelState extends State<TextToolPanel> {
                     // Live-update overlay while typing (trimmed empty ignored).
                     final next = value.trimRight();
                     if (next.isEmpty) return;
-                    widget.engine.applyMutation(
+                    widget.history.apply(
                       UpdateLayerMutation(
                         layer.copyWith(
                           text: next,
@@ -278,6 +369,7 @@ class _TextToolPanelState extends State<TextToolPanel> {
                           textBackdrop: _backdrop,
                         ),
                       ),
+                      coalesce: true,
                     );
                   },
                   onSubmitted: (_) => _commit(),
@@ -329,7 +421,9 @@ class _TextToolPanelState extends State<TextToolPanel> {
                   max: 72,
                   activeColor: widget.theme.accent,
                   inactiveColor: Colors.white24,
+                  onChangeStart: (_) => widget.history.closeGesture(),
                   onChanged: _applyFontSize,
+                  onChangeEnd: (_) => widget.history.closeGesture(),
                 ),
               ),
               SizedBox(

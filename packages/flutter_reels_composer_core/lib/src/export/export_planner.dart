@@ -10,6 +10,7 @@ class ExportPlan {
     required this.needsFilter,
     required this.needsText,
     required this.needsMusic,
+    this.needsVolume = false,
   });
 
   final bool needsConcat;
@@ -18,6 +19,7 @@ class ExportPlan {
   final bool needsFilter;
   final bool needsText;
   final bool needsMusic;
+  final bool needsVolume;
 
   bool get needsReencode =>
       needsConcat ||
@@ -25,7 +27,8 @@ class ExportPlan {
       needsText ||
       needsMusic ||
       needsSpeed ||
-      needsDuet;
+      needsDuet ||
+      needsVolume;
 }
 
 class ExportPlanner {
@@ -39,12 +42,22 @@ class ExportPlanner {
       needsDuet:
           project.duetLayout.isActive &&
           (project.parentVideoPath?.isNotEmpty ?? false),
-      needsFilter: filterId != 'normal' && project.activeFilterIntensity > 0.05,
+      needsFilter:
+          project.clips.any(
+            (clip) => clip.turns != 0 || clip.zoom > 1 || clip.fade,
+          ) ||
+          project.hasAdjustments ||
+          filterId != 'normal' && project.activeFilterIntensity > 0,
       needsText: project.layers.any((l) => l.text?.isNotEmpty ?? false),
       needsMusic: project.audioTracks.any(
         (t) =>
-            t.kind == AudioTrackKind.music &&
+            (t.kind == AudioTrackKind.music ||
+                t.kind == AudioTrackKind.voiceover) &&
             (t.sourcePath?.isNotEmpty ?? false),
+      ),
+      needsVolume: project.audioTracks.any(
+        (t) =>
+            t.kind == AudioTrackKind.original && (t.volume - 1.0).abs() > 0.01,
       ),
     );
   }

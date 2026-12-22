@@ -9,6 +9,7 @@ class TemplateToolPanel extends StatelessWidget {
     super.key,
     required this.theme,
     required this.engine,
+    required this.history,
     required this.project,
     required this.catalog,
     this.onApplied,
@@ -16,6 +17,7 @@ class TemplateToolPanel extends StatelessWidget {
 
   final ComposerTheme theme;
   final ComposerEngine engine;
+  final ComposerController history;
   final ProjectDocument project;
   final TemplateCatalog catalog;
   final ValueChanged<ReelTemplate>? onApplied;
@@ -51,7 +53,7 @@ class TemplateToolPanel extends StatelessWidget {
                   return GestureDetector(
                     onTap: () async {
                       HapticFeedback.selectionClick();
-                      await engine.applyMutation(const ClearTemplateMutation());
+                      await history.apply(const ClearTemplateMutation());
                     },
                     child: SizedBox(
                       width: 92,
@@ -94,7 +96,7 @@ class TemplateToolPanel extends StatelessWidget {
                 return GestureDetector(
                   onTap: () async {
                     HapticFeedback.selectionClick();
-                    await engine.applyMutation(ApplyTemplateMutation(t));
+                    await history.apply(ApplyTemplateMutation(t));
                     onApplied?.call(t);
                   },
                   child: SizedBox(

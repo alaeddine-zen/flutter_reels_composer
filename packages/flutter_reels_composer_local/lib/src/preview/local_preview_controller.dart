@@ -19,6 +19,11 @@ class LocalPreviewPort extends PreviewPort {
   ProjectDocument _project;
   final EffectRegistry _registry;
   VideoPlayerController? _controller;
+  final AudioPlayer _voice = AudioPlayer();
+  String? _voicePath;
+  AudioTrack? get _voiceTrack => _project.audioTracks
+      .where((t) => t.kind == AudioTrackKind.voiceover)
+      .firstOrNull;
   final AudioPlayer _music = AudioPlayer();
   bool _disposed = false;
   VoidCallback? _clipListener;
@@ -27,6 +32,7 @@ class LocalPreviewPort extends PreviewPort {
   bool _advancing = false;
   Future<void> _loadChain = Future<void>.value();
   int _loadGeneration = 0;
+  String? _loadError;
 
   @override
   ProjectDocument get project => _project;
@@ -65,6 +71,9 @@ class LocalPreviewPort extends PreviewPort {
   @override
   bool get isInitialized => _controller?.value.isInitialized ?? false;
 
+  @override
+  String? get loadError => _loadError;
+
   AudioTrack? get _musicTrack {
     for (final t in _project.audioTracks) {
       if (t.kind == AudioTrackKind.music) return t;
@@ -95,6 +104,7 @@ class LocalPreviewPort extends PreviewPort {
   Future<void> _loadClipAtUnlocked(int index, bool autoplay) async {
     if (_disposed || _project.clips.isEmpty) return;
     final generation = ++_loadGeneration;
+    _loadError = null;
     VideoPlayerController? next;
     try {
       _clipIndex = index.clamp(0, _project.clips.length - 1);
@@ -107,6 +117,7 @@ class LocalPreviewPort extends PreviewPort {
       }
       await next.setLooping(false);
       await next.setPlaybackSpeed(clip.speed.clamp(0.3, 3.0));
+      _loadError = null;
       await next.setVolume((_originalTrack?.volume ?? 1.0).clamp(0.0, 1.0));
       await next.seekTo(clip.trimStart);
       _attachClipListener(next);
@@ -122,13 +133,18 @@ class LocalPreviewPort extends PreviewPort {
       await _syncMusic(forceReload: _clipIndex == 0);
       if (autoplay && !_disposed && generation == _loadGeneration) {
         await _controller?.play();
+        await _seekVoice(position);
         try {
-          await _music.play();
+          unawaited(_music.play().catchError((Object _) {}));
         } catch (_) {}
       }
       if (!_disposed) notifyListeners();
-    } catch (_) {
+    } catch (error) {
       await next?.dispose();
+      if (!_disposed && generation == _loadGeneration) {
+        _loadError = error.toString();
+        notifyListeners();
+      }
     }
   }
 
@@ -168,7 +184,43 @@ class LocalPreviewPort extends PreviewPort {
     controller.addListener(_clipListener!);
   }
 
+  Future<void> _syncVoice() async {
+    final track = _voiceTrack;
+    final path = track?.sourcePath;
+    try {
+      if (path == null) {
+        if (_voicePath != null) await _voice.stop();
+        _voicePath = null;
+        return;
+      }
+      if (_voicePath != path) {
+        await _voice.setFilePath(path);
+        if (_disposed || _voiceTrack?.sourcePath != path) return;
+        _voicePath = path;
+      }
+      await _voice.setVolume(track!.volume);
+      await _seekVoice(position);
+    } catch (error) {
+      debugPrint('Voice preview unavailable: $error');
+    }
+  }
+
+  Future<void> _seekVoice(Duration global) async {
+    if (_voicePath == null || _disposed) return;
+    if (global >= (_voice.duration ?? duration)) {
+      await _voice.pause();
+      return;
+    }
+    await _voice.seek(global);
+    if (isPlaying) {
+      unawaited(_voice.play().catchError((Object _) {}));
+    } else {
+      await _voice.pause();
+    }
+  }
+
   Future<void> _syncMusic({bool forceReload = false}) async {
+    if (!_disposed) await _syncVoice();
     if (_disposed) return;
     final track = _musicTrack;
     final path = track?.sourcePath;
@@ -183,12 +235,15 @@ class LocalPreviewPort extends PreviewPort {
     try {
       if (forceReload || _loadedMusicPath != path) {
         await _music.setFilePath(path);
+        await _music.setLoopMode(
+          track?.musicId == 'voiceover' ? LoopMode.off : LoopMode.one,
+        );
         _loadedMusicPath = path;
       }
       await _music.setVolume((track?.volume ?? 1.0).clamp(0.0, 1.0));
       await _seekMusicTo(position);
       if (isPlaying) {
-        await _music.play();
+        unawaited(_music.play().catchError((Object _) {}));
       } else {
         await _music.pause();
       }
@@ -208,6 +263,7 @@ class LocalPreviewPort extends PreviewPort {
     final newPaths = project.clips.map((c) => c.sourcePath).join('|');
     final oldSpeeds = _project.clips.map((c) => c.speed).join('|');
     final newSpeeds = project.clips.map((c) => c.speed).join('|');
+    final oldVoice = _voiceTrack;
     final oldMusic = _musicTrack?.sourcePath;
     final oldMusicVol = _musicTrack?.volume;
     final oldMusicOffset = _musicTrack?.startOffset;
@@ -236,6 +292,22 @@ class LocalPreviewPort extends PreviewPort {
             c.setPlaybackSpeed(clip.speed.clamp(0.3, 3.0));
           }
           unawaited(seek(oldTimelinePos));
+        } else {
+          final clip = _currentClip;
+          if (clip != null && c.value.isInitialized) {
+            final pos = c.value.position;
+            if (pos < clip.trimStart || pos >= clip.trimEnd) {
+              unawaited(c.seekTo(clip.trimStart));
+            }
+          }
+        }
+      }
+      if (oldVoice != _voiceTrack) {
+        if (oldVoice?.sourcePath == _voiceTrack?.sourcePath &&
+            _voiceTrack != null) {
+          unawaited(_voice.setVolume(_voiceTrack!.volume));
+        } else {
+          unawaited(_syncVoice());
         }
       }
       final musicChanged =
@@ -267,7 +339,7 @@ class LocalPreviewPort extends PreviewPort {
     final base = desc is LutColorEffectDescriptor
         ? desc.matrix
         : kIdentityColorMatrix;
-    return matrixWithIntensity(base, _project.activeFilterIntensity);
+    return _project.colorMatrix(base);
   }
 
   @override
@@ -283,6 +355,7 @@ class LocalPreviewPort extends PreviewPort {
   Future<void> pause() async {
     if (_disposed) return;
     await _controller?.pause();
+    await _voice.pause();
     try {
       await _music.pause();
     } catch (_) {}
@@ -314,6 +387,7 @@ class LocalPreviewPort extends PreviewPort {
         Duration(microseconds: (remaining.inMicroseconds * clip.speed).round());
     await _controller?.seekTo(target);
     await _seekMusicTo(position);
+    await _seekVoice(position);
     if (!_disposed) notifyListeners();
   }
 
@@ -345,7 +419,7 @@ class LocalPreviewPort extends PreviewPort {
     }
     _clipListener = null;
     try {
-      await _music.dispose();
+      await Future.wait([_music.dispose(), _voice.dispose()]);
     } catch (_) {}
   }
 
@@ -371,6 +445,9 @@ class _LocalPreviewView extends StatelessWidget {
     return AnimatedBuilder(
       animation: controller,
       builder: (context, _) {
+        if (controller._loadError != null) {
+          return const ColoredBox(color: Colors.black);
+        }
         final vc = controller._controller;
         if (vc == null || !vc.value.isInitialized) {
           return const ColoredBox(
@@ -380,17 +457,35 @@ class _LocalPreviewView extends StatelessWidget {
         }
         final matrix = controller._matrixForFilter();
         final pos = controller.position;
+        final clip = controller._currentClip;
         Widget video = ColorFiltered(
-          colorFilter: ColorFilter.matrix(matrix),
-          child: FittedBox(
-            fit: BoxFit.cover,
-            child: SizedBox(
-              width: vc.value.size.width,
-              height: vc.value.size.height,
-              child: VideoPlayer(vc),
+          colorFilter: ColorFilter.matrix(previewColorMatrix(matrix)),
+          child: ClipRect(
+            child: Transform.scale(
+              scale: clip?.zoom ?? 1,
+              child: FittedBox(
+                fit: BoxFit.cover,
+                child: RotatedBox(
+                  quarterTurns: clip?.turns ?? 0,
+                  child: SizedBox(
+                    width: vc.value.size.width,
+                    height: vc.value.size.height,
+                    child: VideoPlayer(vc),
+                  ),
+                ),
+              ),
             ),
           ),
         );
+        if (clip != null && clip.fade) {
+          video = ColoredBox(
+            color: Colors.black,
+            child: Opacity(
+              opacity: clip.opacityAt(pos - controller._prefixDuration),
+              child: video,
+            ),
+          );
+        }
         video = DuetStage(
           layout: controller.project.duetLayout,
           parentVideoPath: controller.project.parentVideoPath,
@@ -398,25 +493,33 @@ class _LocalPreviewView extends StatelessWidget {
           seekTo: pos,
           child: video,
         );
-        return Stack(
-          fit: StackFit.expand,
-          children: [
-            video,
-            if (showTextLayers)
-              ...controller.project.layers
-                  .where(
-                    (l) => l.type == VisualLayerType.text && l.visibleAt(pos),
-                  )
-                  .map((layer) {
-                    return Align(
-                      alignment: Alignment(
-                        (layer.normalizedPosition.dx - 0.5) * 2,
-                        (layer.normalizedPosition.dy - 0.5) * 2,
-                      ),
-                      child: StyledOverlayText(layer: layer),
-                    );
-                  }),
-          ],
+        return LayoutBuilder(
+          builder: (context, constraints) {
+            return Stack(
+              fit: StackFit.expand,
+              children: [
+                video,
+                if (showTextLayers)
+                  ...controller.project.layers
+                      .where(
+                        (l) =>
+                            l.type == VisualLayerType.text && l.visibleAt(pos),
+                      )
+                      .map((layer) {
+                        return Align(
+                          alignment: Alignment(
+                            (layer.normalizedPosition.dx - 0.5) * 2,
+                            (layer.normalizedPosition.dy - 0.5) * 2,
+                          ),
+                          child: StyledOverlayText(
+                            layer: layer,
+                            frameWidth: constraints.maxWidth,
+                          ),
+                        );
+                      }),
+              ],
+            );
+          },
         );
       },
     );

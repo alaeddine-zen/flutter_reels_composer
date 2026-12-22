@@ -43,6 +43,7 @@ class TrimEditorTool implements EditorTool {
       child: TrimToolPanel(
         theme: ctx.theme,
         engine: ctx.engine,
+        history: ctx.controller,
         project: ctx.project,
         preview: preview,
         frameExtractor: ctx.config.frameExtractor,
@@ -64,14 +65,26 @@ class FilterEditorTool implements EditorTool {
   String label(ComposerToolL10n l10n) => l10n.toolLabel(feature);
   @override
   Widget buildPanel(EditorToolContext ctx) {
+    var remaining = ctx.preview?.position ?? Duration.zero;
+    TimelineClip? active;
+    for (final clip in ctx.project.clips) {
+      active = clip;
+      if (remaining < clip.trimmedDuration) break;
+      remaining -= clip.trimmedDuration;
+    }
     return _PanelShell(
       child: FilterToolPanel(
+        filterHistory: ctx.config.filterHistory,
+        thumbnailAt: active == null
+            ? Duration.zero
+            : active.trimStart + active.sourceSpan ~/ 3,
         theme: ctx.theme,
         engine: ctx.engine,
+        history: ctx.controller,
         selectedId: ctx.project.activeFilterId,
         intensity: ctx.project.activeFilterIntensity,
         frameExtractor: ctx.config.frameExtractor,
-        previewSourcePath: ctx.project.primarySourcePath,
+        previewSourcePath: active?.sourcePath,
         onCompareChanged: (comparing) {
           ctx.preview?.setCompareOriginal(comparing);
         },
@@ -96,6 +109,7 @@ class TextEditorTool implements EditorTool {
       child: TextToolPanel(
         theme: ctx.theme,
         engine: ctx.engine,
+        history: ctx.controller,
         project: ctx.project,
         selectedLayerId: ctx.selectedLayerId,
         onSelectedLayerId: ctx.onSelectedLayerId,
@@ -120,6 +134,8 @@ class AudioEditorTool implements EditorTool {
     return AudioToolPanel(
       theme: ctx.theme,
       engine: ctx.engine,
+      history: ctx.controller,
+      waveformSource: ctx.config.frameExtractor,
       catalog: ctx.config.musicCatalog,
       selectedMusicId: ctx.project.audioTracks
           .where((t) => t.kind == AudioTrackKind.music)
@@ -148,6 +164,7 @@ class CoverEditorTool implements EditorTool {
       child: CoverToolPanel(
         theme: ctx.theme,
         engine: ctx.engine,
+        history: ctx.controller,
         project: ctx.project,
         preview: preview,
         frameExtractor: ctx.config.frameExtractor,
@@ -174,6 +191,7 @@ class SpeedEditorTool implements EditorTool {
       child: SpeedToolPanel(
         theme: ctx.theme,
         engine: ctx.engine,
+        history: ctx.controller,
         project: ctx.project,
         preview: preview,
         onChanged: (speed) {
@@ -205,6 +223,7 @@ class CaptionsEditorTool implements EditorTool {
       child: CaptionsToolPanel(
         theme: ctx.theme,
         engine: ctx.engine,
+        history: ctx.controller,
         project: ctx.project,
         captionEngine: ctx.config.captionEngine,
         preview: ctx.preview,
@@ -237,6 +256,7 @@ class TemplateEditorTool implements EditorTool {
       child: TemplateToolPanel(
         theme: ctx.theme,
         engine: ctx.engine,
+        history: ctx.controller,
         project: ctx.project,
         catalog: ctx.config.templateCatalog.templates.isEmpty
             ? TemplateCatalog.bundled

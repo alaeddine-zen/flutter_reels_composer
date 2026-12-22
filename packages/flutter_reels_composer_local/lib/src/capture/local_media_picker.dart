@@ -1,13 +1,18 @@
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:photo_manager/photo_manager.dart';
-import 'package:video_player/video_player.dart';
 
 import 'package:flutter_reels_composer_core/flutter_reels_composer_core.dart';
+
+import 'video_duration_probe.dart';
+
+FilterOptionGroup galleryFilterOptions() => FilterOptionGroup(
+  orders: const [OrderOption(type: OrderOptionType.createDate, asc: false)],
+);
 
 class LocalMediaPicker implements MediaPickerPort {
   LocalMediaPicker({this.photoClipEncoder});
@@ -32,46 +37,52 @@ class LocalMediaPicker implements MediaPickerPort {
     int page = 0,
     int pageSize = 60,
   }) async {
-    if (!await _ensurePermission()) {
-      _permissionDenied = true;
+    try {
+      if (!await _ensurePermission()) {
+        _permissionDenied = true;
+        return const [];
+      }
+      _permissionDenied = false;
+      final albums = await PhotoManager.getAssetPathList(
+        type: type,
+        onlyAll: true,
+        filterOption: galleryFilterOptions(),
+      );
+      if (albums.isEmpty) return const [];
+      final assets = await albums.first.getAssetListPaged(
+        page: page,
+        size: pageSize,
+      );
+      final out = <GalleryAsset>[];
+      // Parallel thumbs with a small concurrency cap.
+      const chunk = 8;
+      for (var i = 0; i < assets.length; i += chunk) {
+        final slice = assets.skip(i).take(chunk);
+        final mapped = await Future.wait(
+          slice.map((asset) async {
+            Uint8List? thumb;
+            try {
+              thumb = await asset.thumbnailDataWithSize(
+                const ThumbnailSize(200, 200),
+              );
+            } catch (_) {}
+            return GalleryAsset(
+              id: asset.id,
+              thumbnailBytes: thumb,
+              duration: Duration(seconds: asset.duration),
+              isVideo: asset.type == AssetType.video,
+              width: asset.width,
+              height: asset.height,
+            );
+          }),
+        );
+        out.addAll(mapped);
+      }
+      return out;
+    } on PlatformException {
+      _permissionDenied = false;
       return const [];
     }
-    _permissionDenied = false;
-    final albums = await PhotoManager.getAssetPathList(
-      type: type,
-      onlyAll: true,
-    );
-    if (albums.isEmpty) return const [];
-    final assets = await albums.first.getAssetListPaged(
-      page: page,
-      size: pageSize,
-    );
-    final out = <GalleryAsset>[];
-    // Parallel thumbs with a small concurrency cap.
-    const chunk = 8;
-    for (var i = 0; i < assets.length; i += chunk) {
-      final slice = assets.skip(i).take(chunk);
-      final mapped = await Future.wait(
-        slice.map((asset) async {
-          Uint8List? thumb;
-          try {
-            thumb = await asset.thumbnailDataWithSize(
-              const ThumbnailSize(200, 200),
-            );
-          } catch (_) {}
-          return GalleryAsset(
-            id: asset.id,
-            thumbnailBytes: thumb,
-            duration: Duration(seconds: asset.duration),
-            isVideo: asset.type == AssetType.video,
-            width: asset.width,
-            height: asset.height,
-          );
-        }),
-      );
-      out.addAll(mapped);
-    }
-    return out;
   }
 
   @override
@@ -109,15 +120,8 @@ class LocalMediaPicker implements MediaPickerPort {
     );
     await file.copy(dest.path);
 
-    var duration = Duration(seconds: entity.duration);
-    if (duration == Duration.zero) {
-      try {
-        final controller = VideoPlayerController.file(dest);
-        await controller.initialize();
-        duration = controller.value.duration;
-        await controller.dispose();
-      } catch (_) {}
-    }
+    final probed = await probeVideoDuration(dest.path);
+    final duration = probed ?? Duration(seconds: entity.duration);
 
     return CapturedMedia(path: dest.path, duration: duration, isVideo: true);
   }
@@ -132,24 +136,16 @@ class LocalMediaPicker implements MediaPickerPort {
     // Also DRM Apple Music tracks return null paths. Use Files (custom
     // extensions) instead of the Apple Music picker.
     try {
-      final FilePickerResult? result;
+      final PlatformFile? file;
       if (Platform.isIOS) {
-        result = await FilePicker.pickFiles(
+        file = await FilePicker.pickFile(
           type: FileType.custom,
           allowedExtensions: const ['mp3', 'wav', 'm4a', 'aac', 'ogg', 'caf'],
-          allowMultiple: false,
-          withData: true,
         );
       } else {
-        result = await FilePicker.pickFiles(
-          type: FileType.audio,
-          allowMultiple: false,
-          withData: false,
-        );
+        file = await FilePicker.pickFile(type: FileType.audio);
       }
-      final files = result?.files;
-      if (files == null || files.isEmpty) return null;
-      final file = files.first;
+      if (file == null) return null;
       final dir = await getTemporaryDirectory();
       final rawName = file.name.isEmpty ? 'audio' : file.name;
       final ext = p.extension(rawName).isEmpty
@@ -164,8 +160,9 @@ class LocalMediaPicker implements MediaPickerPort {
         ),
       );
 
-      if (file.bytes != null && file.bytes!.isNotEmpty) {
-        await dest.writeAsBytes(file.bytes!, flush: true);
+      final bytes = await file.readAsBytes();
+      if (bytes.isNotEmpty) {
+        await dest.writeAsBytes(bytes, flush: true);
       } else {
         final path = file.path;
         if (path == null || path.isEmpty) return null;

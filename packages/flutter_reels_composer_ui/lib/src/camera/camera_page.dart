@@ -8,10 +8,12 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:uuid/uuid.dart';
 
 import 'package:flutter_reels_composer_core/flutter_reels_composer_core.dart';
+import '../editor/tools/speed_tool.dart';
 import '../l10n/composer_l10n.dart';
 import '../widgets/duet_layout_chip.dart';
 import '../widgets/duet_stage.dart';
 import '../widgets/filmstrip.dart';
+import '../widgets/portrait_stage.dart';
 import '../widgets/record_button.dart';
 
 class CameraPage extends StatefulWidget {
@@ -56,6 +58,8 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
   String? _filterId;
   double _zoom = 0;
   double _zoomAtScaleStart = 0;
+  double _speed = 1;
+  double _speedAtRecordStart = 1;
   Timer? _readyPoll;
 
   final List<TimelineClip> _segments = [];
@@ -80,10 +84,28 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
     (sum, c) => sum + c.trimmedDuration,
   );
 
+  /// Published length of the take in progress. Speed 2× turns 2 s of wall
+  /// clock into 1 s on the timeline, matching [TimelineClip.trimmedDuration].
+  Duration get _outputElapsed {
+    if (!_recording || _speedAtRecordStart <= 0) return Duration.zero;
+    return Duration(
+      microseconds: (_elapsed.inMicroseconds / _speedAtRecordStart).round(),
+    );
+  }
+
+  Duration get _outputUsed => _segmentsDuration + _outputElapsed;
+
   Duration get _budgetRemaining {
-    final used = _segmentsDuration + (_recording ? _elapsed : Duration.zero);
-    final left = _max - used;
+    final left = _max - _outputUsed;
     return left.isNegative ? Duration.zero : left;
+  }
+
+  /// The camera records in real time, so the session limit is wall clock.
+  Duration get _wallAllowance {
+    if (_speed <= 0 || _budgetRemaining <= Duration.zero) return Duration.zero;
+    return Duration(
+      microseconds: (_budgetRemaining.inMicroseconds * _speed).round(),
+    );
   }
 
   bool get _canStartRecord =>
@@ -95,9 +117,10 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _max = config.recordPresets.contains(config.maxDuration)
-        ? config.maxDuration
-        : config.recordPresets.last;
+    final allowed = config.recordPresets
+        .where((d) => d > Duration.zero && d <= config.maxDuration)
+        .toList();
+    _max = allowed.isNotEmpty ? allowed.first : config.maxDuration;
     _session = widget.engine.createCaptureSession();
     _picker = widget.engine.createMediaPicker();
     _template = widget.initialTemplate;
@@ -189,6 +212,7 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
       id: const Uuid().v4(),
       sourcePath: media.path,
       sourceDuration: media.duration,
+      speed: _speedAtRecordStart,
     );
     setState(() {
       _segments.add(clip);
@@ -312,10 +336,10 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Padding(
-                padding: EdgeInsets.fromLTRB(16, 8, 16, 8),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
                 child: Text(
-                  'Templates',
+                  ctx.composerL10n.text('templates'),
                   style: TextStyle(
                     color: Colors.white,
                     fontWeight: FontWeight.w700,
@@ -404,9 +428,9 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
               if (_musicPath != null)
                 ListTile(
                   leading: const Icon(Icons.music_off, color: Colors.white70),
-                  title: const Text(
-                    'Retirer le son',
-                    style: TextStyle(color: Colors.white),
+                  title: Text(
+                    ctx.composerL10n.text('removeSound'),
+                    style: const TextStyle(color: Colors.white),
                   ),
                   onTap: () async {
                     Navigator.pop(ctx);
@@ -503,19 +527,62 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
   }
 
   Future<void> _resumeMusicIfNeeded() async {
-    if (_musicPath == null || _recording) return;
-    await _syncMusicPlayback();
+    if (_musicPath == null || _recording || _segments.isNotEmpty) return;
+    try {
+      await _musicPlayer.setSpeed(1);
+      await _musicPlayer.setVolume(1);
+      if (!_musicPlayer.playing) await _musicPlayer.play();
+    } catch (_) {}
   }
 
   Future<void> _syncMusicPlayback() async {
     if (_musicPath == null) return;
     try {
-      // Keep a quiet preview during record to reduce mic bleed.
-      await _musicPlayer.setVolume(_recording ? 0.15 : 1.0);
-      if (_recording || !_musicPlayer.playing) {
-        await _musicPlayer.play();
+      if (!_recording) {
+        await _musicPlayer.setSpeed(1);
+        await _musicPlayer.pause();
+        return;
       }
+      // Output time passes at 1/speed of wall clock, so the song the user
+      // hears stays locked to the timeline (and to the next segment).
+      final rate = 1 / _speedAtRecordStart;
+      await _setMusicRate(rate);
+      await _musicPlayer.setVolume(0.15);
+      await _musicPlayer.seek(_musicPosition(_segmentsDuration));
+      await _musicPlayer.play();
     } catch (_) {}
+  }
+
+  Duration _musicPosition(Duration timeline) {
+    final song = _musicPlayer.duration;
+    if (song == null || song <= Duration.zero || timeline < song) {
+      return timeline;
+    }
+    return Duration(
+      microseconds: timeline.inMicroseconds % song.inMicroseconds,
+    );
+  }
+
+  Future<void> _setMusicRate(double rate) async {
+    try {
+      await _musicPlayer.setSpeed(rate);
+    } catch (_) {
+      try {
+        await _musicPlayer.setSpeed(rate.clamp(0.5, 2.0));
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _setRecordSpeed(double speed) async {
+    if (_recording || _countdown) return;
+    HapticFeedback.selectionClick();
+    setState(() => _speed = speed);
+    await _session.setMaxDuration(_wallAllowance);
+  }
+
+  String _speedLabel(double speed) {
+    if (speed == speed.roundToDouble()) return '${speed.toStringAsFixed(0)}×';
+    return '${speed.toStringAsFixed(1)}×';
   }
 
   @override
@@ -589,8 +656,8 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
     _discardNextCapture = false;
     _discardClearTimer?.cancel();
     _holdRecording = fromHold;
-    await _session.setMaxDuration(_budgetRemaining);
-    await _syncMusicPlayback();
+    _speedAtRecordStart = _speed;
+    await _session.setMaxDuration(_wallAllowance);
     config.onEvent?.call(
       const ComposerAnalyticsEvent(ComposerAnalyticsEventType.recordStarted),
     );
@@ -609,6 +676,11 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
   Future<void> _stop({required bool discard}) async {
     if (!_recording) return;
     _discardNextCapture = discard;
+    if (_musicPath != null) {
+      try {
+        await _musicPlayer.pause();
+      } catch (_) {}
+    }
     _discardClearTimer?.cancel();
     if (discard) {
       // Safety: never leave discard stuck if finished event never arrives.
@@ -727,7 +799,7 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final theme = config.theme;
-    final used = _segmentsDuration + (_recording ? _elapsed : Duration.zero);
+    final used = _outputUsed;
     final progress = _max.inMilliseconds == 0
         ? 0.0
         : used.inMilliseconds / _max.inMilliseconds;
@@ -794,33 +866,51 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
         body: Stack(
           fit: StackFit.expand,
           children: [
-            GestureDetector(
-              onDoubleTap: () {
-                HapticFeedback.selectionClick();
-                _session.flipCamera();
-              },
-              onScaleStart: (_) => _zoomAtScaleStart = _zoom,
-              onScaleUpdate: (details) {
-                if (details.pointerCount < 2 && details.scale == 1.0) return;
-                final next = (_zoomAtScaleStart + (details.scale - 1) / 3)
-                    .clamp(0.0, 1.0);
-                _zoom = next;
-                _session.setZoom(next);
-              },
-              child: ColorFiltered(
-                colorFilter: ColorFilter.matrix(_matrixFor(_filterId)),
+            PortraitStage(
+              child: GestureDetector(
+                onDoubleTap: () {
+                  HapticFeedback.selectionClick();
+                  _session.flipCamera();
+                },
+                onScaleStart: (_) => _zoomAtScaleStart = _zoom,
+                onScaleUpdate: (details) {
+                  if (details.pointerCount < 2 && details.scale == 1.0) return;
+                  final next = (_zoomAtScaleStart + (details.scale - 1) / 3)
+                      .clamp(0.0, 1.0);
+                  _zoom = next;
+                  _session.setZoom(next);
+                },
                 child: DuetStage(
                   layout: config.isDuet ? _duetLayout : DuetLayout.none,
                   parentVideoPath: config.parentVideoPath,
                   playParent: _recording,
                   seekTo: _recording ? null : Duration.zero,
-                  child: _session.buildPreview(),
+                  child: ColorFiltered(
+                    colorFilter: ColorFilter.matrix(
+                      previewColorMatrix(_matrixFor(_filterId)),
+                    ),
+                    child: _session.buildPreview(),
+                  ),
                 ),
               ),
             ),
             SafeArea(
               child: Column(
                 children: [
+                  if (_recording || _segments.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 6,
+                      ),
+                      child: LinearProgressIndicator(
+                        value: progress.clamp(0.0, 1.0),
+                        color: theme.accent,
+                        backgroundColor: Colors.white24,
+                        borderRadius: BorderRadius.circular(4),
+                        semanticsValue: _fmt(_budgetRemaining),
+                      ),
+                    ),
                   Padding(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 4,
@@ -845,7 +935,7 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
                               borderRadius: BorderRadius.circular(99),
                             ),
                             child: Text(
-                              _fmt(used),
+                              '${_fmt(used)} / ${_fmt(_max)}',
                               style: const TextStyle(
                                 color: Colors.white,
                                 fontWeight: FontWeight.w700,
@@ -1119,7 +1209,9 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
                                   ),
                                   clipBehavior: Clip.antiAlias,
                                   child: ColorFiltered(
-                                    colorFilter: ColorFilter.matrix(f.matrix),
+                                    colorFilter: ColorFilter.matrix(
+                                      previewColorMatrix(f.matrix),
+                                    ),
                                     child: Container(
                                       color: const Color(0xFF667788),
                                       alignment: Alignment.center,
@@ -1133,7 +1225,7 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
                                 ),
                                 const SizedBox(height: 2),
                                 Text(
-                                  f.name,
+                                  context.composerL10n.filterName(f.id, f.name),
                                   style: TextStyle(
                                     color: selected
                                         ? theme.accent
@@ -1163,7 +1255,7 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
                                 : (_) async {
                                     setState(() => _max = d);
                                     await _session.setMaxDuration(
-                                      _budgetRemaining,
+                                      _wallAllowance,
                                     );
                                   },
                             selectedColor: theme.accent,
@@ -1175,6 +1267,38 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
                         );
                       }).toList(),
                     ),
+                  if (!_recording && !_countdown) ...[
+                    const SizedBox(height: 10),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        for (final speed in kSpeedPresets)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 5),
+                            child: GestureDetector(
+                              onTap: () => _setRecordSpeed(speed),
+                              child: Text(
+                                _speedLabel(speed),
+                                style: TextStyle(
+                                  color: (_speed - speed).abs() < 0.001
+                                      ? Colors.white
+                                      : theme.muted,
+                                  fontSize: (_speed - speed).abs() < 0.001
+                                      ? 18
+                                      : 13,
+                                  fontWeight: (_speed - speed).abs() < 0.001
+                                      ? FontWeight.w800
+                                      : FontWeight.w500,
+                                  shadows: const [
+                                    Shadow(blurRadius: 6, color: Colors.black),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
                   const SizedBox(height: 16),
                   Padding(
                     padding: const EdgeInsets.only(bottom: 28),

@@ -39,6 +39,7 @@ class CaptionsToolPanel extends StatefulWidget {
     super.key,
     required this.theme,
     required this.engine,
+    required this.history,
     required this.project,
     required this.captionEngine,
     this.preview,
@@ -48,6 +49,7 @@ class CaptionsToolPanel extends StatefulWidget {
 
   final ComposerTheme theme;
   final ComposerEngine engine;
+  final ComposerController history;
   final ProjectDocument project;
   final CaptionEngine captionEngine;
   final PreviewPort? preview;
@@ -88,15 +90,13 @@ class _CaptionsToolPanelState extends State<CaptionsToolPanel> {
       if (!mounted) return;
       if (cues.isEmpty) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Pas de sous-titres auto — saisis tes phrases ci-dessous',
-            ),
+          SnackBar(
+            content: Text(context.composerL10n.text('noAutoCaptions')),
           ),
         );
         return;
       }
-      await widget.engine.applyMutation(SetCaptionCuesMutation(cues));
+      await widget.history.apply(SetCaptionCuesMutation(cues));
       widget.onGenerated?.call();
       await widget.preview?.seek(cues.first.start);
     } finally {
@@ -134,13 +134,13 @@ class _CaptionsToolPanelState extends State<CaptionsToolPanel> {
         ),
       );
     }
-    await widget.engine.applyMutation(SetCaptionCuesMutation(cues));
+    await widget.history.apply(SetCaptionCuesMutation(cues));
     widget.onGenerated?.call();
     await widget.preview?.seek(cues.first.start);
   }
 
   Future<void> _clear() async {
-    await widget.engine.applyMutation(const SetCaptionCuesMutation([]));
+    await widget.history.apply(const SetCaptionCuesMutation([]));
   }
 
   Future<void> _seekTo(VisualLayer layer) async {
@@ -172,7 +172,8 @@ class _CaptionsToolPanelState extends State<CaptionsToolPanel> {
           const SizedBox(height: 8),
           Row(
             children: [
-              Expanded(
+              if (widget.captionEngine is! NullCaptionEngine)
+                Expanded(
                 child: FilledButton.icon(
                   onPressed: _busy ? null : _generate,
                   icon: _busy
@@ -191,7 +192,7 @@ class _CaptionsToolPanelState extends State<CaptionsToolPanel> {
               const SizedBox(width: 8),
               TextButton(
                 onPressed: _captions.isEmpty ? null : _clear,
-                child: const Text('Effacer'),
+                child: Text(context.composerL10n.text('clear')),
               ),
             ],
           ),
@@ -202,7 +203,7 @@ class _CaptionsToolPanelState extends State<CaptionsToolPanel> {
             maxLines: 4,
             style: const TextStyle(color: Colors.white, fontSize: 14),
             decoration: InputDecoration(
-              hintText: 'Ou colle tes phrases (une par ligne)',
+              hintText: context.composerL10n.text('captionHint'),
               hintStyle: TextStyle(color: widget.theme.muted),
               filled: true,
               fillColor: Colors.white10,

@@ -11,6 +11,7 @@ class SpeedToolPanel extends StatelessWidget {
     super.key,
     required this.theme,
     required this.engine,
+    required this.history,
     required this.project,
     required this.preview,
     this.onChanged,
@@ -18,6 +19,7 @@ class SpeedToolPanel extends StatelessWidget {
 
   final ComposerTheme theme;
   final ComposerEngine engine;
+  final ComposerController history;
   final ProjectDocument project;
   final PreviewPort preview;
   final ValueChanged<double>? onChanged;
@@ -80,7 +82,7 @@ class SpeedToolPanel extends StatelessWidget {
                   selected: (clip.speed - speed).abs() < 0.001,
                   onSelected: (_) async {
                     HapticFeedback.selectionClick();
-                    await engine.applyMutation(
+                    await history.apply(
                       UpdateClipSpeedMutation(clipId: clip.id, speed: speed),
                     );
                     onChanged?.call(speed);

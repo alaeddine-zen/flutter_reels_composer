@@ -104,3 +104,18 @@ class VideoFrameStrip {
     int height = 72,
   }) async => null;
 }
+
+abstract interface class WaveformExtractor {
+  Future<List<double>> waveform(String path);
+}
+
+List<double> waveformPeaks(List<int> unsignedPcm, {int count = 48}) {
+  if (unsignedPcm.isEmpty || count <= 0) return const [];
+  final bars = List<double>.filled(count, 0);
+  for (var i = 0; i < unsignedPcm.length; i++) {
+    final bar = i * count ~/ unsignedPcm.length;
+    final value = (unsignedPcm[i] - 128).abs() / 128;
+    if (value > bars[bar]) bars[bar] = value;
+  }
+  return bars;
+}

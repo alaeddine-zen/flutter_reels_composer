@@ -7,6 +7,7 @@ import 'package:flutter_reels_composer_core/flutter_reels_composer_core.dart';
 
 import '../widgets/clip_timeline.dart';
 import '../widgets/duet_layout_chip.dart';
+import '../widgets/portrait_stage.dart';
 import '../widgets/tool_rail.dart';
 import 'default_tools.dart';
 import 'widgets/editable_text_layers.dart';
@@ -332,6 +333,7 @@ class _EditorPageState extends State<EditorPage> {
         body: ListenableBuilder(
           listenable: Listenable.merge([
             widget.engine.projectListenable,
+            _controller,
             if (_previewReady) _preview!,
           ]),
           builder: (context, _) {
@@ -349,26 +351,49 @@ class _EditorPageState extends State<EditorPage> {
                       child: Stack(
                         fit: StackFit.expand,
                         children: [
-                          GestureDetector(
-                            onTap: _onPreviewTap,
-                            child: preview.buildPreview(showTextLayers: false),
-                          ),
-                          if (!preview.isPlaying)
-                            const IgnorePointer(
-                              child: Center(
-                                child: Icon(
-                                  Icons.play_arrow_rounded,
-                                  color: Colors.white54,
-                                  size: 72,
+                          PortraitStage(
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                GestureDetector(
+                                  onTap: _onPreviewTap,
+                                  child: preview.buildPreview(
+                                    showTextLayers: false,
+                                  ),
                                 ),
-                              ),
+                                if (preview.loadError != null)
+                                  Center(
+                                    child: Padding(
+                                      padding: const EdgeInsets.all(24),
+                                      child: Text(
+                                        _l10n.text('mediaReadError'),
+                                        textAlign: TextAlign.center,
+                                        style: const TextStyle(
+                                          color: Colors.white70,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                if (!preview.isPlaying)
+                                  const IgnorePointer(
+                                    child: Center(
+                                      child: Icon(
+                                        Icons.play_arrow_rounded,
+                                        color: Colors.white54,
+                                        size: 72,
+                                      ),
+                                    ),
+                                  ),
+                                EditableTextLayers(
+                                  engine: widget.engine,
+                                  history: _controller,
+                                  project: project,
+                                  selectedId: _selectedTextId,
+                                  onSelected: _onTextSelected,
+                                  position: preview.position,
+                                ),
+                              ],
                             ),
-                          EditableTextLayers(
-                            engine: widget.engine,
-                            project: project,
-                            selectedId: _selectedTextId,
-                            onSelected: _onTextSelected,
-                            position: preview.position,
                           ),
                           SafeArea(
                             child: Stack(
@@ -388,6 +413,34 @@ class _EditorPageState extends State<EditorPage> {
                                           color: Colors.white,
                                         ),
                                         tooltip: _l10n.text('retake'),
+                                      ),
+                                      IconButton(
+                                        tooltip: _l10n.text('undo'),
+                                        onPressed:
+                                            !_exporting && _controller.canUndo
+                                            ? () =>
+                                                  unawaited(_controller.undo())
+                                            : null,
+                                        icon: Icon(
+                                          Icons.undo,
+                                          color: _controller.canUndo
+                                              ? Colors.white
+                                              : Colors.white24,
+                                        ),
+                                      ),
+                                      IconButton(
+                                        tooltip: _l10n.text('redo'),
+                                        onPressed:
+                                            !_exporting && _controller.canRedo
+                                            ? () =>
+                                                  unawaited(_controller.redo())
+                                            : null,
+                                        icon: Icon(
+                                          Icons.redo,
+                                          color: _controller.canRedo
+                                              ? Colors.white
+                                              : Colors.white24,
+                                        ),
                                       ),
                                       const Spacer(),
                                       FilledButton(
@@ -431,7 +484,7 @@ class _EditorPageState extends State<EditorPage> {
                                           accent: theme.accent,
                                           onTap: () {
                                             unawaited(
-                                              widget.engine.applyMutation(
+                                              _controller.apply(
                                                 SetDuetLayoutMutation(
                                                   layout: DuetLayout.split,
                                                   parentVideoPath:
@@ -450,7 +503,7 @@ class _EditorPageState extends State<EditorPage> {
                                           accent: theme.accent,
                                           onTap: () {
                                             unawaited(
-                                              widget.engine.applyMutation(
+                                              _controller.apply(
                                                 SetDuetLayoutMutation(
                                                   layout: DuetLayout.pip,
                                                   parentVideoPath:
@@ -476,7 +529,11 @@ class _EditorPageState extends State<EditorPage> {
                                       child: Column(
                                         mainAxisSize: MainAxisSize.min,
                                         children: [
-                                          if (project.clips.length > 1)
+                                          if (project.clips.isNotEmpty &&
+                                              MediaQuery.sizeOf(
+                                                    context,
+                                                  ).height >
+                                                  600)
                                             ClipTimeline(
                                               theme: theme,
                                               project: project,
@@ -497,27 +554,44 @@ class _EditorPageState extends State<EditorPage> {
                                       ),
                                     ),
                                   ),
-                                Positioned(
-                                  right: 8,
-                                  top: 72,
-                                  bottom: _selectedToolId == null ? 72 : 8,
-                                  width: 72,
-                                  child: SingleChildScrollView(
-                                    child: ToolRail(
-                                      theme: theme,
-                                      tools: tools,
-                                      selected: _selectedToolId,
-                                      l10n: _l10n,
-                                      onSelected: _selectTool,
-                                    ),
-                                  ),
-                                ),
                               ],
                             ),
                           ),
                         ],
                       ),
                     ),
+                    if (_selectedToolId == null)
+                      SafeArea(
+                        top: false,
+                        child: ColoredBox(
+                          color: const Color(0xff14141b),
+                          child: ToolRail(
+                            axis: Axis.horizontal,
+                            theme: theme,
+                            tools: tools,
+                            selected: _selectedToolId,
+                            l10n: _l10n,
+                            onSelected: _selectTool,
+                          ),
+                        ),
+                      ),
+                    if (_selectedToolId != null)
+                      Align(
+                        alignment: AlignmentDirectional.centerEnd,
+                        child: IconButton(
+                          tooltip: MaterialLocalizations.of(
+                            context,
+                          ).okButtonLabel,
+                          icon: Icon(Icons.check_circle, color: theme.accent),
+                          onPressed: () {
+                            preview.setCompareOriginal(false);
+                            setState(() {
+                              _selectedToolId = null;
+                              _selectedTextId = null;
+                            });
+                          },
+                        ),
+                      ),
                     if (_selectedToolId != null)
                       GestureDetector(
                         onVerticalDragEnd: (details) {

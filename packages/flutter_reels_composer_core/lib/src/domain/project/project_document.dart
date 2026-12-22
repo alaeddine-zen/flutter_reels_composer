@@ -1,6 +1,7 @@
 import 'package:equatable/equatable.dart';
 import 'package:uuid/uuid.dart';
 
+import '../effects/color_matrix_utils.dart';
 import 'audio_track.dart';
 import 'cover_choice.dart';
 import 'duet_layout.dart';
@@ -101,6 +102,48 @@ class ProjectDocument extends Equatable {
       }
     }
     return 1.0;
+  }
+
+  static const adjustmentKeys = [
+    'brightness',
+    'contrast',
+    'saturation',
+    'temperature',
+  ];
+
+  double adjustment(String key) {
+    for (final effect in effects) {
+      if (effect.category == 'adjustments') {
+        final value = effect.params[key];
+        if (value is num && value.isFinite) {
+          return value.toDouble().clamp(-1.0, 1.0);
+        }
+      }
+    }
+    return 0;
+  }
+
+  bool get hasAdjustments => adjustmentKeys.any((key) => adjustment(key) != 0);
+
+  List<double> colorMatrix(List<double> base, {double? intensity}) {
+    final m = matrixWithIntensity(base, intensity ?? activeFilterIntensity);
+    if (!hasAdjustments) return m;
+    final contrast = 1 + .35 * adjustment('contrast');
+    final saturation = 1 + adjustment('saturation') * .6;
+    final warmth = adjustment('temperature') * .12;
+    final lift = .18 * adjustment('brightness') + .5 * (1 - contrast);
+    final result = List<double>.of(m);
+    for (var col = 0; col < 5; col++) {
+      final gray = m[col] * .2126 + m[5 + col] * .7152 + m[10 + col] * .0722;
+      for (var row = 0; row < 3; row++) {
+        final i = row * 5 + col;
+        result[i] =
+            ((gray + saturation * (m[i] - gray)) * contrast +
+                    (col == 4 ? lift + (1 - row) * warmth : 0))
+                .clamp(-2.0, 2.0);
+      }
+    }
+    return result;
   }
 
   ProjectDocument copyWith({

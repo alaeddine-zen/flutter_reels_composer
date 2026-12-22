@@ -43,6 +43,14 @@ abstract class ComposerToolL10n {
   String text(String key);
 }
 
+extension ComposerFilterName on ComposerToolL10n {
+  String filterName(String id, String fallback) {
+    final key = 'filterName_$id';
+    final value = text(key);
+    return value == key ? fallback : value;
+  }
+}
+
 extension ComposerToolL10nInterpolation on ComposerToolL10n {
   String textWith(String key, Map<String, Object> values) {
     var value = text(key);

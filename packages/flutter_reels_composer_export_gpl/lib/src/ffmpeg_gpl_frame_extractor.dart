@@ -7,10 +7,40 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 /// Sparse, cached frame extraction backed by the GPL FFmpeg build.
-class FfmpegGplFrameExtractor implements FrameExtractorPort {
+class FfmpegGplFrameExtractor implements FrameExtractorPort, WaveformExtractor {
   FfmpegGplFrameExtractor();
 
   final Map<String, Future<List<File>>> _inFlight = {};
+  Future<void> _queue = Future.value();
+
+  @override
+  Future<List<double>> waveform(String path) async {
+    if (!await File(path).exists()) return const [];
+    final dir = await (await getTemporaryDirectory()).createTemp('wave_');
+    try {
+      final pcm = File(p.join(dir.path, 'mono.raw'));
+      final session = await FFmpegKit.executeWithArguments([
+        '-v',
+        'error',
+        '-i',
+        path,
+        '-vn',
+        '-t',
+        '600',
+        '-ac',
+        '1',
+        '-ar',
+        '2000',
+        '-f',
+        'u8',
+        pcm.path,
+      ]);
+      if (!ReturnCode.isSuccess(await session.getReturnCode())) return const [];
+      return waveformPeaks(await pcm.readAsBytes());
+    } finally {
+      await dir.delete(recursive: true);
+    }
+  }
 
   @override
   Future<List<File>> extract({
@@ -24,13 +54,17 @@ class FfmpegGplFrameExtractor implements FrameExtractorPort {
         '$sourcePath|${start.inMilliseconds}|${end?.inMilliseconds}|$count|$height';
     return _inFlight.putIfAbsent(key, () async {
       try {
-        return await _extract(
-          sourcePath: sourcePath,
-          start: start,
-          end: end,
-          count: count,
-          height: height,
+        final task = _queue.then(
+          (_) => _extract(
+            sourcePath: sourcePath,
+            start: start,
+            end: end,
+            count: count,
+            height: height,
+          ),
         );
+        _queue = task.then<void>((_) {}, onError: (Object _) {});
+        return await task;
       } finally {
         _inFlight.remove(key);
       }
@@ -60,7 +94,8 @@ class FfmpegGplFrameExtractor implements FrameExtractorPort {
     required int count,
     required int height,
   }) async {
-    if (!File(sourcePath).existsSync() || count <= 0) return const [];
+    final source = File(sourcePath);
+    if (!source.existsSync() || count <= 0) return const [];
     final span = end == null
         ? const Duration(seconds: 1)
         : (end - start).isNegative
@@ -73,7 +108,7 @@ class FfmpegGplFrameExtractor implements FrameExtractorPort {
         temp.path,
         'flutter_reels_composer_gpl_frames',
         '${sourcePath.hashCode.abs()}_${start.inMilliseconds}_'
-            '${span.inMilliseconds}_$safeCount',
+            '${span.inMilliseconds}_${safeCount}_${height}_${source.lastModifiedSync().millisecondsSinceEpoch}',
       ),
     );
     await directory.create(recursive: true);

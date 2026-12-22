@@ -11,17 +11,27 @@ class ComposerController extends ChangeNotifier {
   final ComposerEngine _engine;
   final List<ProjectDocument> _undo = [];
   final List<ProjectDocument> _redo = [];
+  bool _gesture = false;
 
   ComposerEngine get engine => _engine;
   ProjectDocument get project => _engine.project;
   bool get canUndo => _undo.isNotEmpty;
   bool get canRedo => _redo.isNotEmpty;
 
-  Future<void> apply(ProjectMutation mutation) async {
-    _undo.add(_engine.project);
-    _redo.clear();
+  /// [coalesce] keeps a drag, a slider or a typing burst on one undo step.
+  /// Call [closeGesture] when the pointer lifts so the next burst is separate.
+  Future<void> apply(ProjectMutation mutation, {bool coalesce = false}) async {
+    if (!(coalesce && _gesture)) {
+      _undo.add(_engine.project);
+      _redo.clear();
+    }
+    _gesture = coalesce;
     await _engine.applyMutation(mutation);
     notifyListeners();
+  }
+
+  void closeGesture() {
+    _gesture = false;
   }
 
   Future<void> load(ProjectDocument project) async {
@@ -32,6 +42,7 @@ class ComposerController extends ChangeNotifier {
   }
 
   Future<void> undo() async {
+    _gesture = false;
     if (_undo.isEmpty) return;
     _redo.add(_engine.project);
     await _engine.loadProject(_undo.removeLast());
@@ -39,6 +50,7 @@ class ComposerController extends ChangeNotifier {
   }
 
   Future<void> redo() async {
+    _gesture = false;
     if (_redo.isEmpty) return;
     _undo.add(_engine.project);
     await _engine.loadProject(_redo.removeLast());

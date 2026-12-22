@@ -141,21 +141,27 @@ class _DuetStageState extends State<DuetStage> {
     }
 
     if (widget.layout == DuetLayout.pip) {
-      return Stack(
-        fit: StackFit.expand,
-        children: [
-          widget.child,
-          Positioned(
-            top: 72,
-            right: 12,
-            width: 110,
-            height: 196,
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(12),
-              child: _parentView(),
-            ),
-          ),
-        ],
+      return LayoutBuilder(
+        builder: (context, constraints) {
+          final w = constraints.maxWidth;
+          final h = constraints.maxHeight;
+          return Stack(
+            fit: StackFit.expand,
+            children: [
+              widget.child,
+              Positioned(
+                top: h * DuetGeometry.pipTop,
+                right: w * DuetGeometry.pipRight,
+                width: w * DuetGeometry.pipWidth,
+                height: h * DuetGeometry.pipHeight,
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: _parentView(),
+                ),
+              ),
+            ],
+          );
+        },
       );
     }
 

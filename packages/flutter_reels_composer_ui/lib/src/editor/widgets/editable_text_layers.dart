@@ -9,6 +9,7 @@ class EditableTextLayers extends StatefulWidget {
   const EditableTextLayers({
     super.key,
     required this.engine,
+    required this.history,
     required this.project,
     this.selectedId,
     this.onSelected,
@@ -16,6 +17,7 @@ class EditableTextLayers extends StatefulWidget {
   });
 
   final ComposerEngine engine;
+  final ComposerController history;
   final ProjectDocument project;
   final String? selectedId;
   final ValueChanged<String?>? onSelected;
@@ -40,12 +42,13 @@ class _EditableTextLayersState extends State<EditableTextLayers> {
   }
 
   Future<void> _update(VisualLayer layer) async {
-    await widget.engine.applyMutation(UpdateLayerMutation(layer));
+    await widget.history.apply(UpdateLayerMutation(layer), coalesce: true);
   }
 
   Future<void> _delete(String id) async {
     HapticFeedback.mediumImpact();
-    await widget.engine.applyMutation(RemoveLayerMutation(id));
+    widget.history.closeGesture();
+    await widget.history.apply(RemoveLayerMutation(id));
     if (widget.selectedId == id) {
       widget.onSelected?.call(null);
     }
@@ -83,6 +86,7 @@ class _EditableTextLayersState extends State<EditableTextLayers> {
                     onDoubleTap: () => _select(layer.id),
                     onLongPress: () => _delete(layer.id),
                     onScaleStart: (_) {
+                      widget.history.closeGesture();
                       _draggingId = layer.id;
                       _scaleAtStart = layer.scale;
                       _rotationAtStart = layer.rotation;
@@ -118,7 +122,10 @@ class _EditableTextLayersState extends State<EditableTextLayers> {
                         current.copyWith(normalizedPosition: Offset(nx, ny)),
                       );
                     },
-                    onScaleEnd: (_) => _draggingId = null,
+                    onScaleEnd: (_) {
+                      widget.history.closeGesture();
+                      _draggingId = null;
+                    },
                     child: Stack(
                       clipBehavior: Clip.none,
                       children: [
@@ -137,7 +144,7 @@ class _EditableTextLayersState extends State<EditableTextLayers> {
                                   borderRadius: BorderRadius.circular(6),
                                 )
                               : null,
-                          child: StyledOverlayText(layer: layer),
+                          child: StyledOverlayText(layer: layer, frameWidth: w),
                         ),
                         if (selected)
                           Positioned(

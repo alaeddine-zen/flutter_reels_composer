@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:uuid/uuid.dart';
 
 import 'package:flutter_reels_composer_core/flutter_reels_composer_core.dart';
 import '../../l10n/composer_l10n.dart';
@@ -12,6 +13,7 @@ class TrimToolPanel extends StatefulWidget {
     super.key,
     required this.theme,
     required this.engine,
+    required this.history,
     required this.project,
     required this.preview,
     this.frameExtractor = const NoopFrameExtractor(),
@@ -20,6 +22,7 @@ class TrimToolPanel extends StatefulWidget {
 
   final ComposerTheme theme;
   final ComposerEngine engine;
+  final ComposerController history;
   final ProjectDocument project;
   final PreviewPort preview;
   final FrameExtractorPort frameExtractor;
@@ -68,7 +71,9 @@ class _TrimToolPanelState extends State<TrimToolPanel> {
     final clipped = remaining.isNegative ? Duration.zero : remaining;
     final clip = widget.project.clips[_clipIndex];
     final bySource = clip.sourceDuration.inMilliseconds.toDouble();
-    return clipped.inMilliseconds.toDouble().clamp(1.0, bySource).toDouble();
+    return (clipped.inMilliseconds * clip.speed)
+        .clamp(1.0, bySource)
+        .toDouble();
   }
 
   Duration _prefixBeforeClip(ProjectDocument project, int index) {
@@ -102,18 +107,25 @@ class _TrimToolPanelState extends State<TrimToolPanel> {
     _range = RangeValues(start, end);
   }
 
-  Future<void> _commit(RangeValues v, {required bool previewStart}) async {
+  Future<void> _commit(
+    RangeValues v, {
+    required bool previewStart,
+    bool coalesce = false,
+  }) async {
     final clip = widget.project.clips[_clipIndex];
-    await widget.engine.applyMutation(
+    await widget.history.apply(
       UpdateClipTrimMutation(
         clipId: clip.id,
         trimStart: Duration(milliseconds: v.start.round()),
         trimEnd: Duration(milliseconds: v.end.round()),
       ),
+      coalesce: coalesce,
     );
     final project = widget.engine.project;
     final prefix = _prefixBeforeClip(project, _clipIndex);
-    final span = Duration(milliseconds: (v.end - v.start).round());
+    final span = Duration(
+      milliseconds: ((v.end - v.start) / clip.speed).round(),
+    );
     final global = previewStart ? prefix : prefix + span;
     await widget.preview.pause();
     await widget.preview.seek(global);
@@ -137,16 +149,128 @@ class _TrimToolPanelState extends State<TrimToolPanel> {
       _scrubbing = true;
       _range = next;
     });
-    await _commit(next, previewStart: movedStart);
+    await _commit(next, previewStart: movedStart, coalesce: true);
   }
 
   Future<void> _onChangeEnd(RangeValues v) async {
     HapticFeedback.selectionClick();
-    await _commit(v, previewStart: true);
+    await _commit(v, previewStart: true, coalesce: true);
+    widget.history.closeGesture();
     if (!mounted) return;
     setState(() => _scrubbing = false);
     // Resume from trim start so user sees the kept segment.
     unawaited(widget.preview.play());
+  }
+
+  Future<void> _replace(List<TimelineClip> next, int selected) async {
+    await widget.preview.pause();
+    if (!mounted) return;
+    await widget.history.apply(SetClipsMutation(next));
+    if (!mounted) return;
+    setState(() {
+      _clipIndex = selected;
+    });
+    await widget.preview.seek(
+      _prefixBeforeClip(widget.engine.project, selected) +
+          const Duration(milliseconds: 1),
+    );
+  }
+
+  Widget _clipActions(List<TimelineClip> clips, TimelineClip clip) {
+    final index = _clipIndex;
+    final position =
+        widget.preview.position - _prefixBeforeClip(widget.project, index);
+    final parts = clip.splitAt(position, const Uuid().v4());
+    final canCopy =
+        widget.project.duration + clip.trimmedDuration <= widget.maxDuration;
+    Widget action(String key, IconData icon, VoidCallback? callback) =>
+        TextButton.icon(
+          style: TextButton.styleFrom(
+            foregroundColor: Colors.white,
+            disabledForegroundColor: Colors.white38,
+          ),
+          onPressed: callback,
+          icon: Icon(icon, size: 18),
+          label: Text(context.composerL10n.text(key)),
+        );
+    void transform(TimelineClip updated) {
+      widget.history.apply(SetClipsMutation([...clips]..[index] = updated));
+    }
+
+    void move(int target) {
+      final next = [...clips]..removeAt(index);
+      next.insert(target, clip);
+      _replace(next, target);
+    }
+
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: [
+          action(
+            'splitClip',
+            Icons.content_cut,
+            parts == null
+                ? null
+                : () => _replace(
+                    [...clips]..replaceRange(index, index + 1, parts),
+                    index + 1,
+                  ),
+          ),
+          action(
+            'copyClip',
+            Icons.copy,
+            canCopy
+                ? () => _replace(
+                    [...clips]
+                      ..insert(index + 1, clip.copyWith(id: const Uuid().v4())),
+                    index + 1,
+                  )
+                : null,
+          ),
+          action(
+            'rotateClip',
+            Icons.rotate_right,
+            () => transform(clip.copyWith(turns: (clip.turns + 1) % 4)),
+          ),
+          TextButton.icon(
+            onPressed: () => transform(
+              clip.copyWith(zoom: clip.zoom >= 2 ? 1 : clip.zoom + .25),
+            ),
+            icon: const Icon(Icons.crop, color: Colors.white),
+            label: Text(
+              '${context.composerL10n.text('cropClip')} ${clip.zoom}×',
+              style: const TextStyle(color: Colors.white),
+            ),
+          ),
+          action(
+            'fadeClip',
+            clip.fade ? Icons.check_circle : Icons.gradient,
+            () => transform(clip.copyWith(fade: !clip.fade)),
+          ),
+          action(
+            'earlier',
+            Icons.arrow_back,
+            index > 0 ? () => move(index - 1) : null,
+          ),
+          action(
+            'later',
+            Icons.arrow_forward,
+            index + 1 < clips.length ? () => move(index + 1) : null,
+          ),
+          action(
+            'removeClip',
+            Icons.delete_outline,
+            clips.length > 1
+                ? () => _replace(
+                    [...clips]..removeAt(index),
+                    index.clamp(0, clips.length - 2),
+                  )
+                : null,
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -168,6 +292,25 @@ class _TrimToolPanelState extends State<TrimToolPanel> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          _clipActions(clips, clip),
+          Slider(
+            activeColor: widget.theme.accent,
+            value:
+                (widget.preview.position -
+                        _prefixBeforeClip(widget.project, _clipIndex))
+                    .inMilliseconds
+                    .toDouble()
+                    .clamp(0.0, clip.trimmedDuration.inMilliseconds.toDouble()),
+            max: clip.trimmedDuration.inMilliseconds.toDouble().clamp(
+              1.0,
+              double.infinity,
+            ),
+            onChangeStart: (_) => widget.preview.pause(),
+            onChanged: (v) => widget.preview.seek(
+              _prefixBeforeClip(widget.project, _clipIndex) +
+                  Duration(milliseconds: v.round()),
+            ),
+          ),
           if (clips.length > 1)
             Row(
               children: [
@@ -229,6 +372,7 @@ class _TrimToolPanelState extends State<TrimToolPanel> {
             max: total,
             activeColor: widget.theme.accent,
             inactiveColor: Colors.white24,
+            onChangeStart: (_) => widget.history.closeGesture(),
             onChanged: (v) => unawaited(_onChanged(v)),
             onChangeEnd: (v) => unawaited(_onChangeEnd(v)),
           ),

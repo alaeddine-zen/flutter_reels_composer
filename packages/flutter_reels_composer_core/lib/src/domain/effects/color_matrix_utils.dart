@@ -36,3 +36,12 @@ List<double> _pad20(List<double> m) {
   if (m.length >= 20) return m.sublist(0, 20);
   return [...m, ...List<double>.filled(20 - m.length, 0)];
 }
+
+/// The effect catalog stores normalized offsets. Flutter expects byte offsets.
+List<double> previewColorMatrix(List<double> matrix) {
+  final result = _pad20(matrix);
+  for (final i in [4, 9, 14, 19]) {
+    result[i] *= 255;
+  }
+  return result;
+}

@@ -77,6 +77,12 @@ class RemoveLayerMutation extends ProjectMutation {
   final String layerId;
 }
 
+class SetVoiceoverMutation extends ProjectMutation {
+  const SetVoiceoverMutation(this.path, {this.volume = 1});
+  final String? path;
+  final double volume;
+}
+
 class SetMusicTrackMutation extends ProjectMutation {
   const SetMusicTrackMutation({
     this.musicId,
@@ -218,6 +224,23 @@ ProjectDocument applyProjectMutation(
             layers: project.layers.where((l) => l.id != layerId).toList(),
           )
           .touch();
+    case SetVoiceoverMutation(:final path, :final volume):
+      return project
+          .copyWith(
+            audioTracks: [
+              ...project.audioTracks.where(
+                (track) => track.kind != AudioTrackKind.voiceover,
+              ),
+              if (path != null && path.isNotEmpty)
+                AudioTrack(
+                  id: 'voiceover',
+                  kind: AudioTrackKind.voiceover,
+                  sourcePath: path,
+                  volume: volume.clamp(0.0, 1.0),
+                ),
+            ],
+          )
+          .touch();
     case SetMusicTrackMutation(
       :final musicId,
       :final sourcePath,
@@ -323,8 +346,8 @@ ProjectDocument applyProjectMutation(
           SetColorFilterMutation(template.filterId!),
         );
       }
-      final speed = template.speed ?? 1.0;
-      if (next.clips.isNotEmpty) {
+      final speed = template.speed;
+      if (speed != null && next.clips.isNotEmpty) {
         next = next.copyWith(
           clips: next.clips.map((c) => c.copyWith(speed: speed)).toList(),
         );

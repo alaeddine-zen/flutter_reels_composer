@@ -3,11 +3,14 @@ import 'dart:io';
 
 import 'package:camerawesome/camerawesome_plugin.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import 'package:flutter_reels_composer_core/flutter_reels_composer_core.dart';
+
+import 'video_duration_probe.dart';
 
 /// CamerAwesome adapter — not imported by shell.
 class LocalCapturePort implements CapturePort {
@@ -41,10 +44,36 @@ class LocalCapturePort implements CapturePort {
   @override
   Duration get maxDuration => _maxDuration;
 
+  Future<CapturePermissionStatus>? _permissionsInFlight;
+
+  /// Un seul contrôle à la fois. La boîte de dialogue système fait passer
+  /// l'app en pause puis en reprise, ce qui relance un contrôle depuis la
+  /// page caméra pendant que la première demande est encore ouverte ;
+  /// permission_handler lève alors « A request for permissions is already
+  /// running ». Les appels concurrents partagent donc la même Future.
   @override
-  Future<CapturePermissionStatus> ensurePermissions() async {
-    final cam = await Permission.camera.request();
-    final mic = await Permission.microphone.request();
+  Future<CapturePermissionStatus> ensurePermissions() {
+    final inFlight = _permissionsInFlight;
+    if (inFlight != null) return inFlight;
+    final future = _ensurePermissionsImpl().whenComplete(() {
+      _permissionsInFlight = null;
+    });
+    _permissionsInFlight = future;
+    return future;
+  }
+
+  Future<CapturePermissionStatus> _ensurePermissionsImpl() async {
+    PermissionStatus cam;
+    PermissionStatus mic;
+    try {
+      cam = await Permission.camera.request();
+      mic = await Permission.microphone.request();
+    } on PlatformException {
+      // Une demande est déjà affichée ailleurs dans l'app : on lit l'état
+      // courant sans en ouvrir une seconde.
+      cam = await Permission.camera.status;
+      mic = await Permission.microphone.status;
+    }
     if (cam.isGranted && mic.isGranted) {
       return CapturePermissionStatus.granted;
     }
@@ -163,11 +192,18 @@ class LocalCapturePort implements CapturePort {
                   final path = single.file?.path;
                   if (path == null) {
                     completer.complete(null);
-                  } else {
-                    completer.complete(
-                      CapturedMedia(path: path, duration: elapsed),
-                    );
+                    return;
                   }
+                  unawaited(() async {
+                    final probed = await probeVideoDuration(path);
+                    if (completer.isCompleted) return;
+                    completer.complete(
+                      CapturedMedia(
+                        path: path,
+                        duration: probed ?? elapsed,
+                      ),
+                    );
+                  }());
                 },
                 multiple: (_) => completer.complete(null),
               );
